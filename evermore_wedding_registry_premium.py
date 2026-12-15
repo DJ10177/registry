@@ -1,3 +1,22 @@
+#!/usr/bin/env python3
+"""
+Wedding registry - the couple adds gifts by pasting product links; guests add gifts to a
+cart and check out; paid gifts are marked as bought.
+
+TEST MODE: no real payments are taken. See process_payment() to connect a real provider.
+
+Run:     python wedding_registry.py            (admin + guest page on this computer)
+         python wedding_registry.py --share    (also lets phones on your Wi-Fi open the guest page)
+Admin:   http://127.0.0.1:8766        (only works on the computer running the app)
+Guests:  http://127.0.0.1:8766/registry
+Data is saved next to this file (registry.json and a registry_images folder).
+Stop with Ctrl+C. Needs Python 3.8+ and nothing else.
+
+ONLINE (for example Render's free tier, whose disk is wiped on every restart):
+  set DATABASE_URL to a PostgreSQL connection string and `pip install -r requirements.txt`.
+  Data and product images are then stored in that database instead of on disk.
+  See DEPLOY.md.
+"""
 import base64
 import collections
 import csv
@@ -3339,9 +3358,6 @@ for _page_name in ("ADMIN_PAGE", "GUEST_PAGE", "LANDING_PAGE", "AUTH_PAGE", "NOT
     globals()[_page_name] = globals()[_page_name].replace(
         "</style></head>", PREMIUM_CSS + "</style></head>", 1
     )
-
-
-
 # ---------------------------------------------------------------------------
 # Server
 # ---------------------------------------------------------------------------
@@ -3746,4 +3762,611 @@ EXT_CONTENT = r"""(function () {
 EXT_POPUP_HTML = """<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>Add to registry</title>
 <style>
-:root{--bg:#fff;--text:#25222b;--muted:#6d6877;--line:#e0dce6;--accent:#7b3f6
+:root{--bg:#fff;--text:#25222b;--muted:#6d6877;--line:#e0dce6;--accent:#7b3f6e;--accent-text:#fff;--err:#a63a2b;--ok:#2f7d58}
+@media (prefers-color-scheme:dark){:root{--bg:#231f28;--text:#f1eef5;--muted:#a39dae;--line:#3a3442;--accent:#d59ac6;--accent-text:#1d1220;--err:#f08b7a;--ok:#6fcf9f}}
+*{box-sizing:border-box}
+body{margin:0;width:340px;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+.wrap{padding:16px}
+h1{font-size:16px;margin:0 0 12px}
+#loading{color:var(--muted);padding:18px 0;text-align:center}
+#card{border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-bottom:12px}
+#pic{display:block;width:100%;height:170px;object-fit:contain;background:#fff}
+.info{padding:10px 12px;border-top:1px solid var(--line)}
+#name{font-weight:600;line-height:1.3;max-height:3.9em;overflow:hidden}
+#site{color:var(--muted);font-size:12px;margin-top:2px}
+#price{color:var(--accent);font-weight:700;font-size:17px;margin-top:6px}
+#msg{min-height:1.3em;margin:0 0 10px;font-size:13px;color:var(--muted)}
+#msg.err{color:var(--err)}
+#msg.ok{color:var(--ok);font-weight:600}
+.row{display:flex;gap:8px}
+button{flex:1;padding:10px 12px;border-radius:10px;font:inherit;font-weight:600;cursor:pointer;border:1px solid var(--line);background:transparent;color:var(--text)}
+button.primary{background:var(--accent);color:var(--accent-text);border-color:var(--accent)}
+button:disabled{opacity:.6;cursor:wait}
+a{color:var(--accent);font-size:13px;cursor:pointer;display:block;text-align:center;margin-top:10px}
+[hidden]{display:none!important}
+</style></head><body><div class="wrap">
+<h1>Add this to your registry?</h1>
+<div id="loading">Looking at this page\u2026</div>
+<div id="card" hidden><img id="pic" alt="" hidden><div class="info"><div id="name"></div><div id="site"></div><div id="price" hidden></div></div></div>
+<div id="msg" role="status"></div>
+<div class="row"><button class="primary" id="add" hidden>Add to registry</button><button id="cancel">Cancel</button></div>
+<a id="open" hidden>Open my registry</a>
+</div><script src="popup.js"></script></body></html>
+"""
+
+EXT_POPUP_JS = r"""(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var BASE = '__BASE__';
+  var url = null, html = null, image = null;
+
+  function normalize(h) {
+    try {
+      var u = new URL(h);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+      u.hash = '';
+      if (/PLID\d+/i.test(u.pathname)) u.search = '';
+      return u.href;
+    } catch (e) { return null; }
+  }
+  function send(msg) {
+    return new Promise(function (resolve) {
+      chrome.runtime.sendMessage(msg, function (r) {
+        if (chrome.runtime.lastError || !r) resolve({ error: "Can't reach your registry app. Is it running?" });
+        else resolve(r);
+      });
+    });
+  }
+  function say(text, kind) { $('msg').textContent = text; $('msg').className = kind || ''; }
+  function fail(text) {
+    $('loading').hidden = true; $('add').hidden = true;
+    say(text, 'err'); $('cancel').textContent = 'Close';
+  }
+
+  // Runs inside the shop page itself, so it sees exactly what you see.
+  __COLLECT__
+  function getHtml(tabId) {
+    return chrome.scripting.executeScript({ target: { tabId: tabId }, func: collectPage })
+      .then(function (res) { return (res && res[0] && res[0].result) || null; })
+      .catch(function () { return null; });
+  }
+
+  chrome.tabs.query({ active: true, currentWindow: true }, function (tabs) {
+    url = normalize(tabs && tabs[0] && tabs[0].url);
+    if (!url) { fail('Open a product page on a shop website first, then click the button again.'); return; }
+    getHtml(tabs[0].id).then(function (h) {
+      html = h;
+      return send({ type: 'preview', url: url, html: html });
+    }).then(function (r) {
+      $('loading').hidden = true;
+      if (r.error) { fail(r.error); return; }
+      $('card').hidden = false;
+      $('name').textContent = r.title || url;
+      $('site').textContent = r.site || '';
+      if (r.price) { $('price').textContent = r.price; $('price').hidden = false; }
+      else say('No price was found. You can set one on your registry page after adding.');
+      image = r.image || null;
+      if (r.image) { $('pic').src = r.image; $('pic').hidden = false; }
+      if (r.exists) { say('This item is already on your registry.', 'ok'); $('cancel').textContent = 'Close'; }
+      else $('add').hidden = false;
+    });
+  });
+
+  $('add').addEventListener('click', function () {
+    $('add').disabled = true; $('add').textContent = 'Adding\u2026'; say('');
+    send({ type: 'add', url: url, html: html || undefined, image_data: image || undefined }).then(function (r) {
+      if (r.error) {
+        $('add').disabled = false; $('add').textContent = 'Add to registry'; say(r.error, 'err');
+      } else {
+        $('add').hidden = true; say('Added to your registry \u2713', 'ok');
+        $('cancel').textContent = 'Done'; $('open').hidden = false;
+      }
+    });
+  });
+  $('cancel').addEventListener('click', function () { window.close(); });
+  $('open').addEventListener('click', function () { chrome.tabs.create({ url: BASE + '/admin' }); });
+})();
+"""
+
+EXT_README = """Add to Wedding Registry (browser extension)
+
+1. Keep this folder. Do not delete it.
+2. In Chrome or Edge, open  chrome://extensions  (Edge: edge://extensions).
+3. Turn on Developer mode.
+4. Press Load unpacked and choose this folder.
+
+The extension can also add the Add to registry bookmark to your bookmarks bar for you
+(button in the app's Add many box), which is why it asks for the bookmarks permission.
+
+Then open any shop website while the wedding registry app is running. Click the extension's
+icon (pin it from the puzzle-piece menu) on a product page and a small window asks whether to
+add it. You will also see an Add to registry button at the bottom right, and a + Registry
+button over products when you hover them. When you click one of those buttons the extension reads the product page and picture in your
+browser and sends just the product details to your registry app (shops block the app's server, but never you). The code is in background.js and content.js if you want to read it.
+
+This copy is linked to your account. Do not share it. If you ever need to cut it off, change
+your password with the reset command and download a new copy.
+"""
+
+
+EXT_COLLECT = r'''function collectPage() {
+  try {
+    var head = document.head ? document.head.outerHTML.slice(0, 400000) : '';
+    var esc = function (s) {
+      return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+    };
+    var cleanText = function (s) {
+      return String(s || '').replace(/\s+/g, ' ').trim();
+    };
+
+    var staleSpa = false;
+    try {
+      var ogUrlEl = document.querySelector('meta[property="og:url"], link[rel="canonical"]');
+      var ogUrl = ogUrlEl ? (ogUrlEl.getAttribute('content') || ogUrlEl.getAttribute('href') || '') : '';
+      if (ogUrl) {
+        var u1 = new URL(ogUrl, location.href);
+        var p1 = u1.pathname.replace(/\/+$/, '');
+        var p2 = location.pathname.replace(/\/+$/, '');
+        if (p1 && p2 && p1 !== p2 && p2.indexOf(p1) < 0 && p1.indexOf(p2) < 0) staleSpa = true;
+      }
+    } catch (e) {}
+
+    var h1 = document.querySelector('main h1, [role="main"] h1, h1');
+    var pageTitle = cleanText(h1 ? h1.textContent : '') || cleanText(document.title);
+    if (pageTitle.length > 260) pageTitle = pageTitle.slice(0, 260);
+
+    var pic = '', dbg = '';
+    try {
+      var bestA = 0, k, el, rc, src, area, nat, big = 0, list, bg, m2, w, h, ratio;
+      var pickSrcset = function (ss) {
+        if (!ss) return '';
+        var parts = ss.split(','), bestU = '', bestW = -1, j, seg, mW;
+        for (j = 0; j < parts.length; j++) {
+          seg = parts[j].trim().split(/\s+/);
+          if (!seg[0]) continue;
+          mW = seg[1] ? parseFloat(seg[1]) : 1;
+          if (isNaN(mW)) mW = 1;
+          if (mW >= bestW) { bestW = mW; bestU = seg[0]; }
+        }
+        return bestU;
+      };
+      var imgSrc = function (im) {
+        var s = im.currentSrc || im.getAttribute('src') || im.getAttribute('data-src') ||
+                im.getAttribute('data-original') || im.getAttribute('data-lazy-src') ||
+                im.getAttribute('data-zoom-image') || im.getAttribute('data-large_image') ||
+                im.getAttribute('data-full-src') || im.getAttribute('data-image') || '';
+        if (!s || s.indexOf('data:') === 0) {
+          s = pickSrcset(im.getAttribute('srcset') || im.getAttribute('data-srcset'));
+        }
+        if ((!s || s.indexOf('data:') === 0) && im.parentElement && im.parentElement.tagName === 'PICTURE') {
+          var srcs = im.parentElement.querySelectorAll('source');
+          for (var p = 0; p < srcs.length; p++) {
+            s = pickSrcset(srcs[p].getAttribute('srcset') || srcs[p].getAttribute('data-srcset'));
+            if (s && s.indexOf('data:') !== 0) break;
+          }
+        }
+        return s;
+      };
+      var imgs = document.images;
+      for (k = 0; k < imgs.length; k++) {
+        el = imgs[k]; rc = el.getBoundingClientRect();
+        src = imgSrc(el);
+        if (!src || src.indexOf('data:') === 0) continue;
+        try { src = new URL(src, location.href).href; } catch (e) { continue; }
+        if (!/^https?:/i.test(src)) continue;
+        nat = Math.min(el.naturalWidth || 0, el.naturalHeight || 0);
+        w = rc.width || el.naturalWidth || el.width || 0;
+        h = rc.height || el.naturalHeight || el.height || 0;
+        if (w < 100 || h < 100) continue;
+        if (rc.width === 0 && nat < 150) continue;
+        big++;
+        area = w * h * (nat >= 200 ? 2 : 1) * (rc.width > 0 && rc.top >= 0 && rc.top < window.innerHeight ? 2 : 1);
+        if (el.closest && el.closest('header,nav,footer')) area *= 0.01;
+        else if (el.closest && el.closest('[class*="related" i],[class*="recommend" i],[class*="similar" i],[class*="also" i],[class*="recently" i],[class*="cart" i]')) area *= 0.05;
+        else if (el.closest && el.closest('main,[role="main"],[class*="product" i],[class*="gallery" i],[class*="pdp" i]')) area *= 3;
+        ratio = Math.max(w / h, h / w);
+        if (ratio > 2.6) area *= 0.1;
+        if (/\.svg(\?|$)/i.test(src)) area *= 0.01;
+        if (/logo|sprite|icon|avatar|badge|payment|banner|spinner|loader|placeholder/i.test(src)) area *= 0.05;
+        if (area > bestA) { bestA = area; pic = src; }
+      }
+      dbg = 'imgs=' + imgs.length + ' sized=' + big;
+      if (!pic) {
+        list = document.querySelectorAll('div,figure,a,span,li');
+        for (k = 0; k < list.length && k < 2500; k++) {
+          el = list[k];
+          if (el.closest && el.closest('header,nav,footer')) continue;
+          rc = el.getBoundingClientRect();
+          if (rc.width < 150 || rc.height < 150 || rc.top > window.innerHeight * 1.5 || rc.bottom < 0) continue;
+          bg = getComputedStyle(el).backgroundImage || '';
+          m2 = /url\(["']?(https?:[^"')]+)/i.exec(bg);
+          if (!m2) continue;
+          area = rc.width * rc.height;
+          if (/logo|sprite|icon|banner/i.test(m2[1])) area *= 0.05;
+          if (area > bestA) { bestA = area; pic = m2[1]; }
+        }
+        dbg += ' bg=' + (pic ? 'yes' : 'no');
+      }
+    } catch (e) { dbg += ' err'; }
+
+    var priceStr = '', curStr = '';
+    try {
+      var badWrap = function (el) {
+        if (!el || !el.closest) return false;
+        return !!el.closest('header,nav,footer,del,s,strike,[class*="related" i],[class*="recommend" i],[class*="similar" i],[class*="upsell" i],[class*="cross" i],[class*="recently" i],[class*="mini-cart" i],[class*="minicart" i],[class*="old-price" i],[class*="old_price" i],[class*="oldPrice" i],[class*="was-price" i],[class*="wasPrice" i],[class*="compare" i],[class*="strike" i],[class*="list-price" i],[class*="listPrice" i],[data-price-type="oldPrice"]');
+      };
+      var isStruck = function (el) {
+        if (badWrap(el)) return true;
+        try {
+          var cs = getComputedStyle(el);
+          if (cs.display === 'none' || cs.visibility === 'hidden') return true;
+          if ((cs.textDecorationLine || cs.textDecoration || '').indexOf('line-through') >= 0) return true;
+        } catch (e) {}
+        return false;
+      };
+      var badWords = /\b(was|save|off|discount|per\s*month|monthly|installment|credit|layby|delivery|shipping|ebucks|points|earn|minimum)\b|\/\s*mo\b|p\/m\b/i;
+      var extractPriceText = function (raw) {
+        var t = cleanText(raw);
+        if (!t || t.length > 40 || badWords.test(t)) return '';
+        var m = t.match(/(?:R|ZAR|US\$|\$|€|£|AUD|CAD|NZD)\s*\d[\d\s,.]*/i) ||
+                t.match(/\d[\d\s,.]*\s*(?:ZAR|USD|EUR|GBP)/i);
+        return m ? cleanText(m[0]) : '';
+      };
+
+      var ipEls = document.querySelectorAll('[itemprop="price"]');
+      for (k = 0; k < ipEls.length; k++) {
+        el = ipEls[k];
+        if (el.tagName === 'META' || badWrap(el)) continue;
+        var val = cleanText(el.getAttribute('content') || el.getAttribute('value') || el.textContent);
+        if (val && /\d/.test(val) && val.length <= 35) {
+          priceStr = val;
+          var scope = el.closest('[itemscope]') || document;
+          var curEl = scope.querySelector('[itemprop="priceCurrency"]');
+          if (curEl) curStr = cleanText(curEl.getAttribute('content') || curEl.textContent);
+          break;
+        }
+      }
+
+      if (!priceStr) {
+        var sels = [
+          '.a-price:not([data-a-strike="true"]) .a-offscreen',
+          '#corePriceDisplay_desktop_feature_div .a-offscreen',
+          '#priceblock_ourprice', '#priceblock_dealprice',
+          '[data-ref="buybox-price"]',
+          '[data-testid*="product-price" i]', '[data-testid*="price" i]', '[data-test*="price" i]',
+          '.price--current', '.current-price', '.sale-price', '.special-price .price',
+          '.price-item--sale', '.price-item--regular', '.product__price .money',
+          '.product-single__price', '.woocommerce-Price-amount',
+          '[class*="buybox" i] [class*="price" i]', '[class*="pdp" i] [class*="price" i]',
+          '[class*="product-price" i]', '[class*="productPrice" i]', '[class*="ProductPrice" i]',
+          '[data-price-amount]', '[data-product-price]'
+        ];
+        var bestScore = -1;
+        var candEls = document.querySelectorAll(sels.join(','));
+        for (k = 0; k < candEls.length && k < 200; k++) {
+          el = candEls[k];
+          if (isStruck(el)) continue;
+          rc = el.getBoundingClientRect();
+          if (rc.width === 0 && rc.height === 0 && !(el.classList && el.classList.contains('a-offscreen'))) continue;
+          var pTxt = extractPriceText(el.textContent);
+          if (!pTxt) {
+            var attrP = cleanText(el.getAttribute('data-price-amount') || el.getAttribute('data-product-price') || '');
+            if (attrP && /^\d[\d.,]*$/.test(attrP)) pTxt = attrP;
+          }
+          if (!pTxt) continue;
+          var fs = 14;
+          try { fs = parseFloat(getComputedStyle(el).fontSize) || 14; } catch (e) {}
+          var sc = fs;
+          if (el.closest && el.closest('main,[role="main"],#main,[class*="buybox" i],[class*="summary" i],[class*="product-info" i]')) sc += 25;
+          if (rc.top >= 0 && rc.top < window.innerHeight * 1.2) sc += 20;
+          if (rc.top > window.innerHeight * 1.6) sc -= 15;
+          if (el.closest && el.closest('[class*="card" i],[class*="tile" i],[class*="carousel" i]')) sc -= 20;
+          if (sc > bestScore) { bestScore = sc; priceStr = pTxt; }
+        }
+      }
+
+      if (!priceStr) {
+        var rootEl = document.querySelector('main, [role="main"], #main') || document.body;
+        if (rootEl) {
+          var allEls = rootEl.querySelectorAll('[class*="price" i], [id*="price" i], span, div, p, b, strong');
+          var bestG = -1;
+          for (k = 0; k < allEls.length && k < 1200; k++) {
+            el = allEls[k];
+            if (el.children.length > 3 || isStruck(el)) continue;
+            rc = el.getBoundingClientRect();
+            if (rc.width <= 0 || rc.height <= 0 || rc.top < 0 || rc.top > window.innerHeight * 1.25) continue;
+            var tx = cleanText(el.textContent);
+            if (!tx || tx.length > 30 || badWords.test(tx)) continue;
+            var gm = tx.match(/^((?:R|ZAR|US\$|\$|€|£|AUD|CAD|NZD)\s*\d[\d\s,.]*|\d[\d\s,.]*\s*(?:ZAR|USD|EUR|GBP))$/i);
+            if (!gm) continue;
+            var gfs = 14;
+            try { gfs = parseFloat(getComputedStyle(el).fontSize) || 14; } catch (e) {}
+            var gsc = gfs + (rc.top < window.innerHeight * 0.85 ? 15 : 0);
+            if (el.closest && el.closest('[class*="card" i],[class*="tile" i]')) gsc -= 20;
+            if (gsc > bestG) { bestG = gsc; priceStr = cleanText(gm[1]); }
+          }
+        }
+      }
+    } catch (e) {}
+
+    var tags = (staleSpa ? '<meta name="wr:spa" content="1">' : '') +
+               (pageTitle ? '<meta property="wr:title" content="' + esc(pageTitle) + '">' : '') +
+               (pic ? '<meta property="wr:image" content="' + esc(pic) + '">' : '') +
+               (priceStr ? '<meta property="wr:price" content="' + esc(priceStr) + '">' : '') +
+               (curStr ? '<meta property="wr:currency" content="' + esc(curStr) + '">' : '') +
+               '<meta name="wr:debug" content="' + esc(dbg) + '">';
+
+    var extra = '', n = 0;
+    document.querySelectorAll('script[type="application/ld+json"]').forEach(function (sc) {
+      if (n > 300000 || (sc.closest && sc.closest('head'))) return;
+      var t = (sc.textContent || '').slice(0, 150000); n += t.length;
+      extra += '<script type="application/ld+json">' + t + '</script>';
+    });
+    return '<html>' + head + tags + '<body>' + extra + '</body></html>';
+  } catch (e) { return null; }
+}'''
+
+
+def build_extension_zip(token=""):
+    buf = io.BytesIO()
+    files = {
+        "manifest.json": EXT_MANIFEST,
+        "background.js": EXT_BACKGROUND,
+        "content.js": EXT_CONTENT,
+        "popup.html": EXT_POPUP_HTML,
+        "popup.js": EXT_POPUP_JS,
+        "README.txt": EXT_README,
+    }
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, text in files.items():
+            text = (text.replace("__COLLECT__", EXT_COLLECT).replace("__BOOKMARKLET__", json.dumps(BOOKMARKLET)).replace("__BASE__", BASE_URL)
+                    .replace("__TOKEN__", token).replace("__PORT__", str(PORT)))
+            z.writestr("wedding-registry-extension/" + name, text)
+    return buf.getvalue()
+
+
+SECURITY_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+        "script-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+}
+if PUBLIC_URL.startswith("https"):
+    SECURITY_HEADERS["Strict-Transport-Security"] = "max-age=31536000"
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass  # never log request details
+
+    def _send(self, code, ctype, body, extra=None):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in SECURITY_HEADERS.items():
+            self.send_header(k, v)
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, obj, code=200, extra=None):
+        self._send(code, "application/json", json.dumps(obj).encode(), extra)
+
+    def _html(self, page, code=200):
+        self._send(code, "text/html; charset=utf-8", page.encode(), None)
+
+    def _redirect(self, to):
+        self.send_response(302)
+        self.send_header("Location", to)
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+    def _ip(self):
+        if PUBLIC_URL:  # running behind your own reverse proxy: it adds the visitor's address
+            fwd = self.headers.get("X-Forwarded-For", "")
+            if fwd:
+                return fwd.split(",")[0].strip()[:64]
+        return self.client_address[0]
+
+    def _sid(self):
+        jar = SimpleCookie()
+        try:
+            jar.load(self.headers.get("Cookie", ""))
+        except Exception:
+            return None
+        m = jar.get("wr_sid")
+        return m.value if m else None
+
+    def _auth(self):
+        """The signed-in account for this request (login cookie, or the extension's token)."""
+        bearer = self.headers.get("Authorization", "")
+        if bearer.startswith("Bearer "):
+            return user_by_token(bearer[7:].strip())
+        sid = self._sid()
+        return user_by_session(sid) if sid else None
+
+    def _cookie(self, sid, max_age):
+        flags = f"Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}"
+        if PUBLIC_URL.startswith("https"):
+            flags += "; Secure"
+        return {"Set-Cookie": f"wr_sid={sid}; {flags}"}
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+
+        # public pages
+        if path == "/":
+            return self._html(LANDING_PAGE)
+        if path in ("/login", "/signup"):
+            if self._auth():
+                return self._redirect("/admin")
+            return self._html(AUTH_PAGE)
+        if path == "/registry":
+            return self._redirect("/")
+        if path.startswith("/r/"):
+            slug = urllib.parse.unquote(path[3:]).strip("/")
+            if guest_view(slug) is None:
+                return self._html(NOTFOUND_PAGE, 404)
+            return self._html(GUEST_PAGE)
+        if path == "/favicon.ico":
+            return self._send(204, "image/x-icon", b"")
+
+        # public data
+        if path == "/api/me":
+            ctx = self._auth()
+            return self._json({"email": ctx["email"] if ctx else None})
+        if path == "/api/find":
+            return self._json(find_registries((qs.get("q") or [""])[0][:80], self._ip()))
+        if path == "/api/guest/registry":
+            view = guest_view((qs.get("slug") or [""])[0])
+            if view is None:
+                return self._json({"error": "Registry not found."}, 404)
+            return self._json(view)
+        if path.startswith("/img/"):
+            item_id = path[5:]
+            with LOCK:
+                regs = load_data()["registries"]
+            for r in regs:
+                if not r.get("owner"):
+                    continue
+                for it in r["items"]:
+                    if it["id"] == item_id and it.get("image"):
+                        name = Path(it["image"]).name
+                        blob = image_load(name)
+                        if blob is not None:
+                            return self._send(
+                                200, TYPE_BY_EXT.get(Path(name).suffix.lower(), "image/jpeg"),
+                                blob, {"Cache-Control": "private, max-age=86400"},
+                            )
+                        break
+            return self._send(404, "text/plain", b"not found")
+
+        # signed-in pages
+        if path == "/admin":
+            if not self._auth():
+                return self._redirect("/login")
+            return self._html(ADMIN_PAGE)
+        if path in ("/api/admin", "/api/ping", "/orders.csv", "/extension.zip"):
+            ctx = self._auth()
+            if not ctx:
+                return self._json({"error": "Please log in."}, 401)
+            if path == "/api/ping":
+                return self._json({"ok": True})
+            if path == "/api/admin":
+                return self._json(admin_view(ctx))
+            if path == "/extension.zip":
+                return self._send(
+                    200, "application/zip", build_extension_zip(user_token(ctx["uid"])),
+                    {"Content-Disposition": 'attachment; filename="registry-extension.zip"'},
+                )
+            return self._send(
+                200, "text/csv; charset=utf-8", orders_csv(ctx["rid"]).encode("utf-8-sig"),
+                {"Content-Disposition": 'attachment; filename="registry-orders.csv"'},
+            )
+        self._html(NOTFOUND_PAGE, 404)
+
+    def do_POST(self):
+        if self.headers.get("X-Registry") != "1":
+            return self._send(403, "text/plain", b"forbidden")
+        length = int(self.headers.get("Content-Length") or 0)
+        # Only a logged-in extension/page may send the big payloads (page head + product picture).
+        path0 = urllib.parse.urlparse(self.path).path
+        limit = 12_000_000 if path0 in ("/api/add", "/api/preview") and self._auth() else 100_000
+        if length > limit:
+            return self._send(413, "text/plain", b"too large")
+        try:
+            data = json.loads(self.rfile.read(length) or b"{}")
+            if not isinstance(data, dict):
+                raise ValueError
+        except ValueError:
+            return self._json({"error": "Bad request."}, 400)
+        path = urllib.parse.urlparse(self.path).path
+
+        if path in ("/api/signup", "/api/login"):
+            res = (signup if path == "/api/signup" else login)(data, self._ip())
+            sid = res.pop("_sid", None)
+            return self._json(res, 200, self._cookie(sid, SESSION_DAYS * 86400) if sid else None)
+        if path == "/api/logout":
+            sid = self._sid()
+            if sid:
+                logout(sid)
+            return self._json({"ok": True}, 200, self._cookie("", 0))
+        if path == "/api/guest/checkout":
+            return self._json(checkout(data, self._ip()))
+
+        ctx = self._auth()
+        if not ctx:
+            return self._json({"error": "Please log in again."}, 401)
+        rid = ctx["rid"]
+        if path == "/api/add":
+            ph, img = data.get("html"), data.get("image_data")
+            self._json(add_item(rid, str(data.get("url", "")),
+                                ph if isinstance(ph, str) else None,
+                                img if isinstance(img, str) else None))
+        elif path == "/api/preview":
+            ph = data.get("html")
+            self._json(preview_only(rid, str(data.get("url", "")), ph if isinstance(ph, str) else None))
+        elif path == "/api/update":
+            self._json(update_item(rid, str(data.get("id", "")), data))
+        elif path == "/api/remove":
+            self._json(remove_item(rid, str(data.get("id", ""))))
+        elif path == "/api/settings":
+            self._json(update_settings(rid, data))
+        else:
+            self._json({"error": "Not found."}, 404)
+
+
+def main():
+    if "--reset-password" in sys.argv:
+        i = sys.argv.index("--reset-password")
+        email = sys.argv[i + 1] if i + 1 < len(sys.argv) else ""
+        temp = reset_password(email)
+        if temp:
+            print(f"Temporary password for {email}:  {temp}")
+            print("Log in with it, and it works until the account is reset again. All other logins were signed out.")
+        else:
+            print(f"No account found for '{email}'.")
+        return
+    if "--migrate-to-db" in sys.argv:
+        migrate_to_db()
+        return
+    try:
+        init_storage()
+    except Exception as e:
+        print(f"Could not connect to the database: {type(e).__name__}: {e}")
+        print("Check DATABASE_URL. Nothing has been started.")
+        return
+    try:
+        server = ThreadingHTTPServer((BIND, PORT), Handler)
+    except OSError:
+        print(f"Port {PORT} is already in use. Close the other copy and try again.")
+        return
+    print(f"{BRAND} wedding registry is running (TEST MODE: no real payments are taken).")
+    print(f"  Home page       : {BASE_URL}")
+    print(f"  Couples log in  : {BASE_URL}/login")
+    if SHARE and not PUBLIC_URL:
+        print(f"  On your Wi-Fi   : http://{lan_ip()}:{PORT}   (guests open registries from here)")
+    elif not SHARE and not PUBLIC_URL:
+        print("  To let phones on your Wi-Fi open it, restart with:  python wedding_registry.py --share")
+    if USE_DB:
+        print("  Data saved in   : PostgreSQL database (DATABASE_URL)  (contains accounts: keep it private)")
+    else:
+        print(f"  Data saved in   : {DATA_FILE}  (contains accounts: keep it private and back it up)")
+    print("  Forgot a password?  python wedding_registry.py --reset-password someone@example.com")
+    print("Press Ctrl+C to stop.")
+    if not PUBLIC_URL:
+        threading.Timer(0.6, lambda: webbrowser.open(BASE_URL)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopped.")
+
+
+if __name__ == "__main__":
+    main()
