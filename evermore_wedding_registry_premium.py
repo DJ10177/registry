@@ -280,12 +280,34 @@ def _via_microlink(link):
     return {"image": image, "title": title, "site": site, "price": None}, "", False
 
 
+def _via_allorigins(link):
+    """Fallback: free public proxy that fetches the raw page from its own servers."""
+    body, _, charset, _ = fetch(
+        "https://api.allorigins.win/raw?url=" + urllib.parse.quote(link, safe=""),
+        USER_AGENTS[0], "text/html,*/*;q=0.8",
+    )
+    return _preview_from_html(body.decode(charset, errors="replace"), link)
+
+
+def _via_scraper(link):
+    """Fallback for stubborn shops: ScraperAPI rotates residential IPs and solves bot checks.
+    Only used if you set SCRAPER_API_KEY in Render (free plan: ~1000 requests a month)."""
+    key = os.environ.get("SCRAPER_API_KEY")
+    if not key:
+        raise RuntimeError("no SCRAPER_API_KEY set")
+    api = ("https://api.scraperapi.com/?api_key=" + urllib.parse.quote(key)
+           + "&country_code=za&url=" + urllib.parse.quote(link, safe=""))
+    body, _, charset, _ = fetch(api, USER_AGENTS[0], "text/html,*/*;q=0.8", limit=3_000_000)
+    return _preview_from_html(body.decode(charset, errors="replace"), link)
+
+
 def get_preview(link):
     if not is_safe_url(link):
         return {"error": "That doesn't look like a valid web link."}
 
     last_problem = "Could not read that page."
     blocked = False
+    attempts = []
 
     # 1) Ask the shop directly (works for shops that don't block cloud servers).
     for ua in USER_AGENTS:
@@ -297,31 +319,44 @@ def get_preview(link):
             if e.code in (403, 429, 503):
                 blocked = True
             last_problem = f"The shop answered with error {e.code}."
+            attempts.append(f"direct {e.code}")
             continue
         except Exception as e:
             print(f"[preview] {link} failed with {type(e).__name__}: {e}")
             last_problem = "Could not reach that page. Check the link and your connection."
+            attempts.append(f"direct {type(e).__name__}")
             continue
         result, problem, was_blocked = _preview_from_html(body.decode(charset, errors="replace"), final_url)
         if result:
             return result
+        attempts.append("direct blockpage" if was_blocked else "direct nopicture")
         blocked = blocked or was_blocked
         last_problem = problem or last_problem
 
     # 2) Shop refused us (typical from Render's datacentre IPs): go through a fallback.
-    for name, getter in (("reader", _via_reader), ("microlink", _via_microlink)):
+    for name, getter in (("scraper", _via_scraper), ("reader", _via_reader),
+                         ("microlink", _via_microlink), ("allorigins", _via_allorigins)):
         try:
             result, problem, was_blocked = getter(link)
+        except urllib.error.HTTPError as e:
+            attempts.append(f"{name} {e.code}")
+            print(f"[preview] fallback {name} failed for {link}: HTTP {e.code}")
+            continue
         except Exception as e:
+            attempts.append(f"{name} {type(e).__name__}")
             print(f"[preview] fallback {name} failed for {link}: {type(e).__name__}: {e}")
             continue
         if result:
             print(f"[preview] {link} recovered via {name}")
             return result
+        attempts.append(f"{name} blockpage" if was_blocked else f"{name} nopicture")
 
+    detail = " | ".join(attempts)
+    print(f"[preview] ALL METHODS FAILED for {link}: {detail}")
     if blocked:
-        return {"error": "This shop blocked the request, so no product picture is available."}
-    return {"error": last_problem}
+        return {"error": f"Build 2: every route to this shop was refused ({detail}). "
+                         "See the troubleshooting notes for the next step."}
+    return {"error": f"{last_problem} (Build 2: {detail})"}
 
 
 APP_DIR = Path(__file__).resolve().parent
