@@ -210,7 +210,7 @@ def _make_ssl_context():
 SSL_CONTEXT = _make_ssl_context()
 
 
-def fetch(url, ua, accept, referer=None, limit=3_000_000, extra=None):
+def fetch(url, ua, accept, referer=None, limit=3_000_000, extra=None, timeout=15):
     headers = {
         "User-Agent": ua,
         "Accept": accept,
@@ -222,7 +222,7 @@ def fetch(url, ua, accept, referer=None, limit=3_000_000, extra=None):
     if extra:
         headers.update(extra)
     req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=15, context=SSL_CONTEXT) as resp:
+    with urllib.request.urlopen(req, timeout=timeout, context=SSL_CONTEXT) as resp:
         body = resp.read(limit)
         ctype = resp.headers.get("Content-Type", "")
         charset = resp.headers.get_content_charset() or "utf-8"
@@ -284,7 +284,7 @@ def save_image_data(data_url, item_id):
     return name
 
 
-def _preview_from_html(text, final_url):
+def _preview_from_html(text, final_url, allow_no_image=False):
     """Returns (result_or_None, problem_text, was_blocked)."""
     parser = MetaParser()
     parser.feed(text)
@@ -306,9 +306,10 @@ def _preview_from_html(text, final_url):
         image = find_ld_image(parser)
     if not image:
         image = parser.meta.get("wr:image")
-    if not image:
+    if not image and not allow_no_image:
         return None, "This page did not provide a preview picture.", False
-    image = urllib.parse.urljoin(final_url, html.unescape(image.strip()))
+    if image:
+        image = urllib.parse.urljoin(final_url, html.unescape(image.strip()))
     site = parser.meta.get("og:site_name") or urllib.parse.urlparse(final_url).hostname
     if not title:
         title = find_ld_name(parser)
@@ -358,8 +359,16 @@ def _via_scraper(link):
         raise RuntimeError("no SCRAPER_API_KEY set")
     api = ("https://api.scraperapi.com/?api_key=" + urllib.parse.quote(key)
            + "&country_code=za&url=" + urllib.parse.quote(link, safe=""))
-    body, _, charset, _ = fetch(api, USER_AGENTS[0], "text/html,*/*;q=0.8", limit=3_000_000)
-    return _preview_from_html(body.decode(charset, errors="replace"), link)
+    result = (None, "", False)
+    # First the plain page; if it has no picture (shop builds its pages with JavaScript),
+    # ask ScraperAPI to run the page in a real browser (slower, uses more of your allowance).
+    for extra_q, wait in (("", 30), ("&render=true", 70)):
+        body, _, charset, _ = fetch(api + extra_q, USER_AGENTS[0], "text/html,*/*;q=0.8",
+                                    limit=3_000_000, timeout=wait)
+        result = _preview_from_html(body.decode(charset, errors="replace"), link)
+        if result[0]:
+            return result
+    return result
 
 
 def get_preview(link, note=None):
@@ -415,9 +424,9 @@ def get_preview(link, note=None):
     detail = " | ".join(attempts)
     print(f"[preview] ALL METHODS FAILED for {link}: {detail}")
     if blocked:
-        return {"error": f"Build 4: every route to this shop was refused ({detail}). "
+        return {"error": f"Build 5: every route to this shop was refused ({detail}). "
                          "See the troubleshooting notes for the next step."}
-    return {"error": f"{last_problem} (Build 4: {detail})"}
+    return {"error": f"{last_problem} (Build 5: {detail})"}
 
 
 APP_DIR = Path(__file__).resolve().parent
@@ -731,10 +740,12 @@ def _from_browser(page_html, link):
     """Reads the page data the browser extension sent. Returns (preview_or_None, note_for_errors)."""
     if not page_html:
         return None, "browser data: none received (old extension, or extension not installed)"
-    res, problem, was_blocked = _preview_from_html(page_html, link)
+    res, problem, was_blocked = _preview_from_html(page_html, link, allow_no_image=True)
     if res:
         return res, ""
-    return None, "browser data: " + ("shop showed a robot check" if was_blocked else (problem or "unreadable"))
+    dbg = re.search(r'name="wr:debug" content="([^"]*)"', page_html)
+    return None, "browser data: " + ("shop showed a robot check" if was_blocked else (problem or "unreadable")) \
+        + (" [" + dbg.group(1) + "]" if dbg else "")
 
 
 def add_item(rid, link, page_html=None, image_data=None):
@@ -764,7 +775,7 @@ def add_item(rid, link, page_html=None, image_data=None):
         "amount": amount,
         "currency": currency,
         "image": (save_image_data(image_data, item_id) if image_data else None)
-                 or download_image(preview["image"], link, item_id),
+                 or (download_image(preview["image"], link, item_id) if preview.get("image") else None),
         "bought": False,
     }
     with LOCK:
@@ -3185,10 +3196,47 @@ async function fetchImage(imgUrl) {
   } catch (e) { return null; }
 }
 
+__COLLECT__
+
 // Gets the page (given, or fetched here), asks the app to read it, then downloads the picture here.
+// For links we only have as text (pasted, hover): open the page in a background tab so it runs like a normal visit.
+function renderPage(url) {
+  return new Promise(function (resolve) {
+    var tabId = null, done = false;
+    function finish(v) {
+      if (done) return; done = true;
+      chrome.tabs.onUpdated.removeListener(onUp);
+      if (tabId !== null) chrome.tabs.remove(tabId, function () { void chrome.runtime.lastError; });
+      resolve(v);
+    }
+    function onUp(id, info) {
+      if (id !== tabId || info.status !== 'complete') return;
+      setTimeout(function () {
+        chrome.scripting.executeScript({ target: { tabId: tabId }, func: collectPage })
+          .then(function (r) { finish((r && r[0] && r[0].result) || null); })
+          .catch(function () { finish(null); });
+      }, 2500);
+    }
+    chrome.tabs.onUpdated.addListener(onUp);
+    chrome.tabs.create({ url: url, active: false }, function (t) {
+      if (chrome.runtime.lastError || !t) { finish(null); return; }
+      tabId = t.id;
+    });
+    setTimeout(function () { finish(null); }, 25000);
+  });
+}
+
 async function prepare(url, html) {
-  if (!html) html = await fetchPage(url);
+  var fetched = false;
+  if (!html) { html = await fetchPage(url); fetched = true; }
   var pv = await call('/api/preview', { url: url, html: html || undefined });
+  if (fetched && (pv.error || !pv.image_url)) {
+    var h2 = await renderPage(url);
+    if (h2) {
+      var pv2 = await call('/api/preview', { url: url, html: h2 });
+      if (!pv2.error && (pv2.image_url || pv.error)) { pv = pv2; html = h2; }
+    }
+  }
   if (pv.error) return { error: pv.error };
   var img = pv.image || null;
   if (!img && pv.image_url) img = await fetchImage(pv.image_url);
@@ -3292,31 +3340,7 @@ EXT_CONTENT = r"""(function () {
   function style(el, s) { Object.assign(el.style, s); return el; }
 
   // The page exactly as your browser sees it: its head (title, picture, price tags) plus any product data.
-  function collectPage() {
-    try {
-      var head = document.head ? document.head.outerHTML.slice(0, 400000) : '';
-      var pic = '';
-      try {
-        var bestA = 0, im, k, rc, nw, nh, src, area;
-        for (k = 0; k < document.images.length; k++) {
-          im = document.images[k]; rc = im.getBoundingClientRect();
-          nw = im.naturalWidth || 0; nh = im.naturalHeight || 0;
-          src = im.currentSrc || im.src || '';
-          if (!/^https?:/i.test(src) || nw < 200 || nh < 200 || rc.width < 120 || rc.height < 120) continue;
-          area = rc.width * rc.height * (rc.top < window.innerHeight ? 2 : 1);
-          if (area > bestA) { bestA = area; pic = src; }
-        }
-      } catch (e) {}
-      var picTag = pic ? '<meta property="wr:image" content="' + pic.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;') + '">' : '';
-      var extra = '', n = 0;
-      document.querySelectorAll('script[type="application/ld+json"]').forEach(function (sc) {
-        if (n > 300000 || (sc.closest && sc.closest('head'))) return;
-        var t = (sc.textContent || '').slice(0, 150000); n += t.length;
-        extra += '<script type="application/ld+json">' + t + '</script>';
-      });
-      return '<html>' + head + picTag + '<body>' + extra + '</body></html>';
-    } catch (e) { return null; }
-  }
+  __COLLECT__
 
   var built = false, checking = false;
 
@@ -3472,31 +3496,7 @@ EXT_POPUP_JS = r"""(function () {
   }
 
   // Runs inside the shop page itself, so it sees exactly what you see.
-  function collectPage() {
-    try {
-      var head = document.head ? document.head.outerHTML.slice(0, 400000) : '';
-      var pic = '';
-      try {
-        var bestA = 0, im, k, rc, nw, nh, src, area;
-        for (k = 0; k < document.images.length; k++) {
-          im = document.images[k]; rc = im.getBoundingClientRect();
-          nw = im.naturalWidth || 0; nh = im.naturalHeight || 0;
-          src = im.currentSrc || im.src || '';
-          if (!/^https?:/i.test(src) || nw < 200 || nh < 200 || rc.width < 120 || rc.height < 120) continue;
-          area = rc.width * rc.height * (rc.top < window.innerHeight ? 2 : 1);
-          if (area > bestA) { bestA = area; pic = src; }
-        }
-      } catch (e) {}
-      var picTag = pic ? '<meta property="wr:image" content="' + pic.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;') + '">' : '';
-      var extra = '', n = 0;
-      document.querySelectorAll('script[type="application/ld+json"]').forEach(function (sc) {
-        if (n > 300000 || (sc.closest && sc.closest('head'))) return;
-        var t = (sc.textContent || '').slice(0, 150000); n += t.length;
-        extra += '<script type="application/ld+json">' + t + '</script>';
-      });
-      return '<html>' + head + picTag + '<body>' + extra + '</body></html>';
-    } catch (e) { return null; }
-  }
+  __COLLECT__
   function getHtml(tabId) {
     return chrome.scripting.executeScript({ target: { tabId: tabId }, func: collectPage })
       .then(function (res) { return (res && res[0] && res[0].result) || null; })
@@ -3561,6 +3561,54 @@ your password with the reset command and download a new copy.
 """
 
 
+EXT_COLLECT = r'''function collectPage() {
+  try {
+    var head = document.head ? document.head.outerHTML.slice(0, 400000) : '';
+    var pic = '', dbg = '';
+    try {
+      var bestA = 0, k, el, rc, src, area, nat, big = 0, list, bg, m2;
+      var imgs = document.images;
+      for (k = 0; k < imgs.length; k++) {
+        el = imgs[k]; rc = el.getBoundingClientRect();
+        src = el.currentSrc || el.src || el.getAttribute('data-src') || el.getAttribute('data-original') ||
+              el.getAttribute('data-lazy-src') || el.getAttribute('data-zoom-image') || '';
+        if (!src || src.indexOf('data:') === 0) continue;
+        try { src = new URL(src, location.href).href; } catch (e) { continue; }
+        if (!/^https?:/i.test(src) || rc.width < 100 || rc.height < 100) continue;
+        big++;
+        nat = Math.min(el.naturalWidth || 0, el.naturalHeight || 0);
+        area = rc.width * rc.height * (nat >= 200 ? 2 : 1) * (rc.top < window.innerHeight ? 2 : 1);
+        if (/logo|sprite|icon|avatar|badge|payment/i.test(src)) area = area / 10;
+        if (area > bestA) { bestA = area; pic = src; }
+      }
+      dbg = 'imgs=' + imgs.length + ' sized=' + big;
+      if (!pic) {
+        list = document.querySelectorAll('div,figure,a,span,li');
+        for (k = 0; k < list.length && k < 2500; k++) {
+          el = list[k]; rc = el.getBoundingClientRect();
+          if (rc.width < 150 || rc.height < 150 || rc.top > window.innerHeight * 1.5 || rc.bottom < 0) continue;
+          bg = getComputedStyle(el).backgroundImage || '';
+          m2 = /url\(["']?(https?:[^"')]+)/i.exec(bg);
+          if (!m2) continue;
+          area = rc.width * rc.height;
+          if (area > bestA) { bestA = area; pic = m2[1]; }
+        }
+        dbg += ' bg=' + (pic ? 'yes' : 'no');
+      }
+    } catch (e) { dbg += ' err'; }
+    var picTag = (pic ? '<meta property="wr:image" content="' + pic.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;') + '">' : '') +
+                 '<meta name="wr:debug" content="' + dbg + '">';
+    var extra = '', n = 0;
+    document.querySelectorAll('script[type="application/ld+json"]').forEach(function (sc) {
+      if (n > 300000 || (sc.closest && sc.closest('head'))) return;
+      var t = (sc.textContent || '').slice(0, 150000); n += t.length;
+      extra += '<script type="application/ld+json">' + t + '</script>';
+    });
+    return '<html>' + head + picTag + '<body>' + extra + '</body></html>';
+  } catch (e) { return null; }
+}'''
+
+
 def build_extension_zip(token=""):
     buf = io.BytesIO()
     files = {
@@ -3573,7 +3621,7 @@ def build_extension_zip(token=""):
     }
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for name, text in files.items():
-            text = (text.replace("__BOOKMARKLET__", json.dumps(BOOKMARKLET)).replace("__BASE__", BASE_URL)
+            text = (text.replace("__COLLECT__", EXT_COLLECT).replace("__BOOKMARKLET__", json.dumps(BOOKMARKLET)).replace("__BASE__", BASE_URL)
                     .replace("__TOKEN__", token).replace("__PORT__", str(PORT)))
             z.writestr("wedding-registry-extension/" + name, text)
     return buf.getvalue()
