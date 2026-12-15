@@ -1,22 +1,3 @@
-#!/usr/bin/env python3
-"""
-Wedding registry - the couple adds gifts by pasting product links; guests add gifts to a
-cart and check out; paid gifts are marked as bought.
-
-TEST MODE: no real payments are taken. See process_payment() to connect a real provider.
-
-Run:     python wedding_registry.py            (admin + guest page on this computer)
-         python wedding_registry.py --share    (also lets phones on your Wi-Fi open the guest page)
-Admin:   http://127.0.0.1:8766        (only works on the computer running the app)
-Guests:  http://127.0.0.1:8766/registry
-Data is saved next to this file (registry.json and a registry_images folder).
-Stop with Ctrl+C. Needs Python 3.8+ and nothing else.
-
-ONLINE (for example Render's free tier, whose disk is wiped on every restart):
-  set DATABASE_URL to a PostgreSQL connection string and `pip install -r requirements.txt`.
-  Data and product images are then stored in that database instead of on disk.
-  See DEPLOY.md.
-"""
 import base64
 import collections
 import csv
@@ -76,42 +57,126 @@ USER_AGENTS = [
 ]
 
 BLOCK_WORDS = ("attention required", "just a moment", "access denied", "are you a robot")
+VOID_TAGS = frozenset("area base br col embed hr img input link meta param source track wbr".split())
+
 
 class MetaParser(HTMLParser):
-    """Collects <meta> tags and the <title>."""
+    """Collects <meta> tags, <title>, structured data, and fallback image/price hints."""
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.meta = {}
         self.title = ""
         self.ldjson = []
+        self.scripts = []
+        self.link_image = ""
+        self.imgs = []
         self._in_title = False
         self._in_ld = False
+        self._in_script = False
+        self._script_buf = []
+        self._script_total = 0
+        self._ip_key = None
+        self._ip_depth = 0
+        self._ip_buf = []
+        self._skip_depth = 0
 
     def handle_starttag(self, tag, attrs):
         a = dict(attrs)
+        if tag in ("del", "s", "strike"):
+            self._skip_depth += 1
         if tag == "meta":
             key = (a.get("property") or a.get("name") or a.get("itemprop") or "").lower()
             val = a.get("content")
             if key and val and key not in self.meta:
                 self.meta[key] = val
+        elif tag == "link":
+            rel = (a.get("rel") or "").lower().split()
+            if "image_src" in rel and a.get("href") and not self.link_image:
+                self.link_image = a["href"]
         elif tag == "title":
             self._in_title = True
-        elif tag == "script" and "ld+json" in (a.get("type") or "").lower():
-            self._in_ld = True
-            self.ldjson.append("")
+        elif tag == "script":
+            stype = (a.get("type") or "").lower()
+            if "ld+json" in stype:
+                self._in_ld = True
+                self.ldjson.append("")
+            elif (not stype or "json" in stype or "javascript" in stype) and self._script_total < 600_000:
+                self._in_script = True
+                self._script_buf = []
+        elif tag == "img" and len(self.imgs) < 40 and self._skip_depth == 0:
+            src = (
+                a.get("src") or a.get("data-src") or a.get("data-original")
+                or a.get("data-lazy-src") or a.get("data-zoom-image") or ""
+            ).strip()
+            if (not src or src.startswith("data:")) and (a.get("srcset") or a.get("data-srcset")):
+                ss = a.get("srcset") or a.get("data-srcset") or ""
+                best_u, best_w = "", -1
+                for part in ss.split(","):
+                    seg = part.strip().split()
+                    if not seg:
+                        continue
+                    try:
+                        w = float(re.sub(r"[^\d.]", "", seg[1])) if len(seg) > 1 else 1.0
+                    except ValueError:
+                        w = 1.0
+                    if w >= best_w:
+                        best_w, best_u = w, seg[0]
+                src = best_u
+            if src and not src.startswith("data:"):
+                self.imgs.append({
+                    "src": src,
+                    "w": a.get("width", ""),
+                    "h": a.get("height", ""),
+                    "cls": a.get("class", ""),
+                    "alt": a.get("alt", ""),
+                })
+        else:
+            ip = (a.get("itemprop") or "").lower()
+            if ip in ("price", "pricecurrency", "image") and self._skip_depth == 0 and ip not in self.meta:
+                val = a.get("content") or a.get("value") or a.get("src") or a.get("href")
+                if val and val.strip():
+                    self.meta[ip] = val.strip()
+                elif ip in ("price", "pricecurrency") and self._ip_key is None and tag not in VOID_TAGS:
+                    self._ip_key = ip
+                    self._ip_depth = 1
+                    self._ip_buf = []
+            elif self._ip_key is not None and tag not in VOID_TAGS:
+                self._ip_depth += 1
 
     def handle_endtag(self, tag):
+        if tag in ("del", "s", "strike") and self._skip_depth > 0:
+            self._skip_depth -= 1
         if tag == "title":
             self._in_title = False
         elif tag == "script":
-            self._in_ld = False
+            if self._in_ld:
+                self._in_ld = False
+            elif self._in_script:
+                self._in_script = False
+                txt = "".join(self._script_buf)
+                self._script_buf = []
+                if txt and ("price" in txt.lower() or "currency" in txt.lower()):
+                    self._script_total += len(txt)
+                    self.scripts.append(txt[:250_000])
+        elif self._ip_key is not None and tag not in VOID_TAGS:
+            self._ip_depth -= 1
+            if self._ip_depth <= 0:
+                val = " ".join("".join(self._ip_buf).split()).strip()
+                if val and self._ip_key not in self.meta:
+                    self.meta[self._ip_key] = val
+                self._ip_key = None
+                self._ip_buf = []
 
     def handle_data(self, data):
         if self._in_title:
             self.title += data
         elif self._in_ld and self.ldjson:
             self.ldjson[-1] += data
+        elif self._in_script:
+            self._script_buf.append(data)
+        elif self._ip_key is not None:
+            self._ip_buf.append(data)
 
 
 CURRENCY_SYMBOLS = {"ZAR": "R", "USD": "$", "EUR": "\u20ac", "GBP": "\u00a3"}
@@ -127,58 +192,112 @@ def _walk(obj):
             yield from _walk(v)
 
 
+def _parse_ld_blocks(blocks):
+    for block in blocks:
+        for candidate in (block, html.unescape(block)):
+            try:
+                yield json.loads(candidate, strict=False)
+                break
+            except ValueError:
+                continue
+
+
 def format_price(amount, currency):
-    try:
-        value = float(str(amount).replace(" ", "").replace(",", "."))
-    except ValueError:
-        return str(amount)
-    text = f"{value:,.0f}" if value == int(value) else f"{value:,.2f}"
-    if currency == "ZAR":
-        text = text.replace(",", " ")
-    symbol = CURRENCY_SYMBOLS.get(currency or "", "")
-    if symbol:
-        return f"{symbol}{text}"
-    return f"{text} {currency}".strip() if currency else text
+    val, detected_cur = parse_price(str(amount))
+    if val is None:
+        text = str(amount).strip()
+        if not text:
+            return ""
+        sym = CURRENCY_SYMBOLS.get((currency or "").upper(), currency or "")
+        return f"{sym}{text}" if len(sym) == 1 else f"{text} {sym}".strip()
+    cur = CURRENCY_SYMBOLS.get((currency or "").upper(), currency or "") or detected_cur
+    return money(int(round(val * 100)), cur)
+
+
+_SCRIPT_PRICE_RES = (
+    re.compile(r'"priceCurrency"\s*:\s*"([A-Z]{3})"[^\{\}]{0,160}"(?:low)?[Pp]rice"\s*:\s*"?(\d[\d\s,.]*)"?'),
+    re.compile(r'"(?:low)?[Pp]rice"\s*:\s*"?(\d[\d\s,.]*)"?[^\{\}]{0,160}"priceCurrency"\s*:\s*"([A-Z]{3})"'),
+    re.compile(r'"(?:selling|current|sale|final|display)_?[Pp]rice"\s*:\s*"?(\d[\d\s,.]*)"?[^\{\}]{0,160}"(?:currency(?:Code)?)"\s*:\s*"([A-Z]{3})"'),
+    re.compile(r'"(?:currency(?:Code)?)"\s*:\s*"([A-Z]{3})"[^\{\}]{0,160}"(?:selling|current|sale|final|display)_?[Pp]rice"\s*:\s*"?(\d[\d\s,.]*)"?'),
+)
+
+
+def _twitter_price(m):
+    for n in ("1", "2"):
+        lbl = (m.get(f"twitter:label{n}") or "").strip().lower()
+        val = (m.get(f"twitter:data{n}") or "").strip()
+        if lbl in ("price", "cost", "sale price") and val and re.search(r"\d", val):
+            return val
+    return None
+
+
+def _offer_price(offer, fallback_cur=None):
+    if not isinstance(offer, dict):
+        return None
+    spec = offer.get("priceSpecification")
+    if isinstance(spec, list):
+        spec = spec[0] if spec else {}
+    if not isinstance(spec, dict):
+        spec = {}
+    price = offer.get("price")
+    if price in (None, "", 0, "0"):
+        price = offer.get("lowPrice") or spec.get("price") or spec.get("minPrice") or offer.get("highPrice")
+    if price not in (None, "", 0, "0"):
+        cur = offer.get("priceCurrency") or spec.get("priceCurrency") or fallback_cur
+        if parse_price(str(price))[0] is not None:
+            return format_price(price, cur)
+    return None
 
 
 def find_price(parser):
-    """Look in the page's meta tags first, then in its structured product data."""
+    """Look in live-DOM hints (for SPAs), meta tags, structured product data, and embedded JSON."""
     m = parser.meta
-    amount = (
-        m.get("product:price:amount")
-        or m.get("og:price:amount")
-        or m.get("product:sale_price:amount")
-        or m.get("price")
-    )
-    currency = (
+    meta_cur = (
         m.get("product:price:currency")
         or m.get("og:price:currency")
         or m.get("pricecurrency")
     )
-    if amount:
-        return format_price(amount, currency)
+    if m.get("wr:spa") == "1" and m.get("wr:price") and parse_price(m["wr:price"])[0] is not None:
+        return format_price(m["wr:price"], m.get("wr:currency") or meta_cur)
 
-    for block in parser.ldjson:
-        try:
-            data = json.loads(block)
-        except ValueError:
-            continue
+    amount = (
+        m.get("product:price:amount")
+        or m.get("og:price:amount")
+        or m.get("product:sale_price:amount")
+        or m.get("og:price:standard_amount")
+        or m.get("price")
+        or _twitter_price(m)
+    )
+    if amount and parse_price(amount)[0] is not None:
+        return format_price(amount, meta_cur)
+
+    for data in _parse_ld_blocks(parser.ldjson):
         for d in _walk(data):
             offers = d.get("offers")
-            if offers is None:
-                continue
-            for offer in offers if isinstance(offers, list) else [offers]:
-                if not isinstance(offer, dict):
-                    continue
-                spec = offer.get("priceSpecification")
-                if isinstance(spec, list):
-                    spec = spec[0] if spec else {}
-                if not isinstance(spec, dict):
-                    spec = {}
-                price = offer.get("price") or offer.get("lowPrice") or spec.get("price")
-                if price not in (None, ""):
-                    cur = offer.get("priceCurrency") or spec.get("priceCurrency")
-                    return format_price(price, cur)
+            if offers is not None:
+                for offer in offers if isinstance(offers, list) else [offers]:
+                    res = _offer_price(offer, d.get("priceCurrency"))
+                    if res:
+                        return res
+            otype = d.get("@type")
+            if isinstance(otype, list):
+                otype = " ".join(str(x) for x in otype)
+            if isinstance(otype, str) and "offer" in otype.lower():
+                res = _offer_price(d)
+                if res:
+                    return res
+
+    if m.get("wr:price") and parse_price(m["wr:price"])[0] is not None:
+        return format_price(m["wr:price"], m.get("wr:currency") or meta_cur)
+
+    for txt in parser.scripts:
+        for idx, rx in enumerate(_SCRIPT_PRICE_RES):
+            hit = rx.search(txt)
+            if hit:
+                g1, g2 = hit.group(1), hit.group(2)
+                cur, amt = (g1, g2) if idx in (0, 3) else (g2, g1)
+                if parse_price(amt)[0] is not None:
+                    return format_price(amt, cur)
     return None
 
 
@@ -231,32 +350,40 @@ def fetch(url, ua, accept, referer=None, limit=3_000_000, extra=None, timeout=15
 
 def find_ld_image(parser):
     """Picture from the page's structured product data (used when there is no og:image)."""
-    for block in parser.ldjson:
-        try:
-            data = json.loads(block)
-        except ValueError:
-            continue
+    for data in _parse_ld_blocks(parser.ldjson):
         for d in _walk(data):
-            img = d.get("image")
+            img = d.get("image") or d.get("thumbnailUrl")
             if isinstance(img, list):
                 img = img[0] if img else None
             if isinstance(img, dict):
-                img = img.get("url") or img.get("contentUrl")
+                img = img.get("url") or img.get("contentUrl") or img.get("@id")
             if isinstance(img, str) and img.strip():
                 return img
     return None
 
 
 def find_ld_name(parser):
-    for block in parser.ldjson:
-        try:
-            data = json.loads(block)
-        except ValueError:
-            continue
+    for data in _parse_ld_blocks(parser.ldjson):
         for d in _walk(data):
             if "offers" in d and isinstance(d.get("name"), str) and d["name"].strip():
                 return d["name"].strip()
     return ""
+
+
+def _detect_image_ext(b):
+    if len(b) < 12:
+        return None
+    if b[:2] == b"\xff\xd8":
+        return ".jpg"
+    if b[:8] == b"\x89PNG\r\n\x1a\n":
+        return ".png"
+    if b[:4] == b"GIF8":
+        return ".gif"
+    if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
+        return ".webp"
+    if b[4:8] == b"ftyp":
+        return ".avif"
+    return None
 
 
 def _looks_like_image(b):
@@ -264,56 +391,125 @@ def _looks_like_image(b):
             or (b[:4] == b"RIFF" and b[8:12] == b"WEBP") or b[4:8] == b"ftyp")
 
 
+def _clean_url(url):
+    p = urllib.parse.urlsplit(url.strip())
+    safe = "/:?&=#+%@!$'()*,;-._~[]"
+    return urllib.parse.urlunsplit((
+        p.scheme, p.netloc,
+        urllib.parse.quote(p.path, safe=safe),
+        urllib.parse.quote(p.query, safe=safe),
+        "",
+    ))
+
+
 def save_image_data(data_url, item_id):
     """Stores a picture the browser extension downloaded for us (as a data: URL)."""
-    m = re.match(r"^data:(image/[a-z0-9.+-]+);base64,(.+)$", data_url or "", re.S | re.I)
+    m = re.match(r"^data:([^;,]+);base64,(.+)$", data_url or "", re.S | re.I)
     if not m:
         return None
     mime = m.group(1).lower()
-    ext = EXT_BY_TYPE.get(mime)
-    if not ext:
-        return None
     try:
         body = base64.b64decode(m.group(2), validate=False)
     except Exception:
         return None
-    if not (0 < len(body) <= MAX_IMAGE) or not _looks_like_image(body):
+    ext = _detect_image_ext(body) or EXT_BY_TYPE.get(mime)
+    if not ext or not (0 < len(body) <= MAX_IMAGE) or not _looks_like_image(body):
         return None
     name = item_id + ext
     image_store(name, body)
     return name
 
 
+def _pick_best_html_images(imgs):
+    scored = []
+    for idx, im in enumerate(imgs):
+        src = im["src"]
+        low = (src + " " + im["cls"]).lower()
+        if any(k in low for k in ("logo", "sprite", "icon", "favicon", "avatar", "badge", "payment",
+                                  "pixel", "1x1", "spacer", "spinner", "loader")):
+            continue
+        if re.search(r"\.svg(\?|$)", src, re.I):
+            continue
+        try:
+            w = int(re.sub(r"\D", "", im["w"]) or 0)
+            h = int(re.sub(r"\D", "", im["h"]) or 0)
+        except ValueError:
+            w = h = 0
+        if (w and w < 80) or (h and h < 80):
+            continue
+        score = (w * h) if (w and h) else 40_000
+        if any(k in low for k in ("product", "main", "hero", "gallery", "zoom", "pdp", "item")):
+            score *= 3
+        score -= idx * 500
+        scored.append((score, src))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    return [s for _, s in scored[:5]]
+
+
 def _preview_from_html(text, final_url, allow_no_image=False):
     """Returns (result_or_None, problem_text, was_blocked)."""
     parser = MetaParser()
     parser.feed(text)
-    title = (
-        parser.meta.get("og:title")
-        or parser.meta.get("twitter:title")
-        or parser.title
-        or ""
-    ).strip()
+    if parser.meta.get("wr:spa") == "1" and parser.meta.get("wr:title"):
+        title = parser.meta["wr:title"].strip()
+    else:
+        title = (
+            parser.meta.get("og:title")
+            or parser.meta.get("twitter:title")
+            or parser.title
+            or find_ld_name(parser)
+            or parser.meta.get("wr:title")
+            or ""
+        ).strip()
     if any(w in title.lower() for w in BLOCK_WORDS):
         return None, "", True
-    image = (
-        parser.meta.get("og:image")
-        or parser.meta.get("og:image:url")
-        or parser.meta.get("twitter:image")
-        or parser.meta.get("twitter:image:src")
-    )
-    if not image:
-        image = find_ld_image(parser)
-    if not image:
-        image = parser.meta.get("wr:image")
-    if not image and not allow_no_image:
+
+    wr_img = parser.meta.get("wr:image")
+    meta_imgs = [
+        parser.meta.get(k)
+        for k in ("og:image:secure_url", "og:image", "og:image:url", "twitter:image", "twitter:image:src", "image")
+        if parser.meta.get(k)
+    ]
+    if parser.link_image:
+        meta_imgs.append(parser.link_image)
+    ld_img = find_ld_image(parser)
+    dom_imgs = _pick_best_html_images(parser.imgs)
+
+    raw_candidates = []
+    if parser.meta.get("wr:spa") == "1" and wr_img:
+        raw_candidates.append(wr_img)
+    elif wr_img and meta_imgs and re.search(r"logo|placeholder|favicon|default[-_]?og", meta_imgs[0], re.I):
+        raw_candidates.append(wr_img)
+    raw_candidates.extend(meta_imgs)
+    if ld_img:
+        raw_candidates.append(ld_img)
+    if wr_img:
+        raw_candidates.append(wr_img)
+    raw_candidates.extend(dom_imgs)
+
+    candidates = []
+    seen = set()
+    for u in raw_candidates:
+        if not u:
+            continue
+        cleaned = html.unescape(u.strip())
+        if not cleaned or cleaned.lower().startswith("data:"):
+            continue
+        resolved = urllib.parse.urljoin(final_url, cleaned)
+        if resolved not in seen:
+            seen.add(resolved)
+            candidates.append(resolved)
+
+    if not candidates and not allow_no_image:
         return None, "This page did not provide a preview picture.", False
-    if image:
-        image = urllib.parse.urljoin(final_url, html.unescape(image.strip()))
     site = parser.meta.get("og:site_name") or urllib.parse.urlparse(final_url).hostname
-    if not title:
-        title = find_ld_name(parser)
-    return {"image": image, "title": title, "site": site, "price": find_price(parser)}, "", False
+    return {
+        "image": candidates[0] if candidates else None,
+        "alt_images": candidates[1:5],
+        "title": title,
+        "site": site,
+        "price": find_price(parser),
+    }, "", False
 
 
 def _via_reader(link):
@@ -711,28 +907,41 @@ def _reg(d, rid):
 
 
 def download_image(url, ref, item_id):
+    if (url or "").lower().startswith("data:image/"):
+        return save_image_data(url, item_id)
     if not is_safe_url(url):
         return None
-    for ua in USER_AGENTS[:2]:
+    clean = _clean_url(url)
+    accept = "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
+    for ua, r in ((USER_AGENTS[0], ref), (USER_AGENTS[0], None), (USER_AGENTS[2], None)):
         try:
-            body, ctype, _, _ = fetch(url, ua, "image/*,*/*;q=0.8", ref, MAX_IMAGE + 1)
+            body, ctype, _, _ = fetch(clean, ua, accept, r, MAX_IMAGE + 1)
         except Exception:
             continue
-        ext = EXT_BY_TYPE.get(ctype.split(";")[0].strip().lower())
-        if ext and 0 < len(body) <= MAX_IMAGE:
-            name = item_id + ext
-            image_store(name, body)
-            return name
-    # Shop's image server refused us too: fetch it through a public image proxy.
-    try:
-        proxy = "https://images.weserv.nl/?url=" + urllib.parse.quote(url, safe="") + "&w=1000&output=jpg"
-        body, ctype, _, _ = fetch(proxy, USER_AGENTS[0], "image/*,*/*;q=0.8", None, MAX_IMAGE + 1)
-        if ctype.lower().startswith("image/") and 0 < len(body) <= MAX_IMAGE:
-            name = item_id + ".jpg"
-            image_store(name, body)
-            return name
-    except Exception as e:
-        print(f"[image] proxy fallback failed for {url}: {type(e).__name__}: {e}")
+        if 0 < len(body) <= MAX_IMAGE:
+            ext = _detect_image_ext(body)
+            if not ext and _looks_like_image(body):
+                ext = EXT_BY_TYPE.get(ctype.split(";")[0].strip().lower())
+            if ext:
+                name = item_id + ext
+                image_store(name, body)
+                return name
+    # Shop's image server refused us or returned an oversized file: fetch through a public image proxy.
+    q_url = urllib.parse.quote(clean, safe="")
+    for host in ("wsrv.nl", "images.weserv.nl"):
+        try:
+            proxy = f"https://{host}/?url={q_url}&w=1000&output=jpg"
+            body, ctype, _, _ = fetch(proxy, USER_AGENTS[0], accept, None, MAX_IMAGE + 1)
+            if 0 < len(body) <= MAX_IMAGE:
+                ext = _detect_image_ext(body) or (
+                    ".jpg" if ctype.lower().startswith("image/") and _looks_like_image(body) else None
+                )
+                if ext:
+                    name = item_id + ext
+                    image_store(name, body)
+                    return name
+        except Exception as e:
+            print(f"[image] proxy {host} failed for {url}: {type(e).__name__}: {e}")
     return None
 
 
@@ -761,11 +970,33 @@ def add_item(rid, link, page_html=None, image_data=None):
     preview, note = _from_browser(page_html, link)
     if not preview:
         preview = get_preview(link, note)
+    elif not image_data and not preview.get("image"):
+        # Browser HTML lacked a picture (e.g. partial SSR shell): try server fallbacks before saving without one.
+        srv = get_preview(link, note)
+        if "error" not in srv:
+            preview["image"] = srv.get("image")
+            preview["alt_images"] = srv.get("alt_images") or []
+            if not preview.get("price") and srv.get("price"):
+                preview["price"] = srv["price"]
+            if not preview.get("title") and srv.get("title"):
+                preview["title"] = srv["title"]
     if "error" in preview:
         return preview
     item_id = uuid.uuid4().hex[:10]
     price = preview.get("price") or ""
     amount, currency = parse_price(price)
+
+    saved_image = save_image_data(image_data, item_id) if image_data else None
+    if not saved_image:
+        candidates = []
+        if preview.get("image"):
+            candidates.append(preview["image"])
+        candidates.extend(preview.get("alt_images") or [])
+        for img_url in candidates:
+            saved_image = download_image(img_url, link, item_id)
+            if saved_image:
+                break
+
     item = {
         "id": item_id,
         "url": link,
@@ -774,8 +1005,7 @@ def add_item(rid, link, page_html=None, image_data=None):
         "price": price,
         "amount": amount,
         "currency": currency,
-        "image": (save_image_data(image_data, item_id) if image_data else None)
-                 or (download_image(preview["image"], link, item_id) if preview.get("image") else None),
+        "image": saved_image,
         "bought": False,
     }
     with LOCK:
@@ -798,6 +1028,14 @@ def preview_only(rid, link, page_html=None):
         exists = bool(r) and any(i["url"] == link for i in r["items"])
     p, note = _from_browser(page_html, link)
     if p:
+        if not p.get("image"):
+            srv = get_preview(link, note)
+            if "error" not in srv:
+                p["image"] = srv.get("image")
+                if not p.get("price") and srv.get("price"):
+                    p["price"] = srv["price"]
+                if not p.get("title") and srv.get("title"):
+                    p["title"] = srv["title"]
         # Picture is downloaded by the browser, not by this server.
         return {"title": p["title"], "site": p["site"], "price": p.get("price") or "",
                 "image": None, "image_url": p["image"], "exists": exists}
@@ -806,13 +1044,15 @@ def preview_only(rid, link, page_html=None):
         return p
     image = None
     if is_safe_url(p["image"]):
+        clean = _clean_url(p["image"])
         for ua in USER_AGENTS[:2]:
             try:
-                body, ctype, _, _ = fetch(p["image"], ua, "image/*,*/*;q=0.8", link, 2_000_001)
+                body, ctype, _, _ = fetch(clean, ua, "image/*,*/*;q=0.8", link, 2_000_001)
             except Exception:
                 continue
-            mime = ctype.split(";")[0].strip().lower()
-            if mime in EXT_BY_TYPE and 0 < len(body) <= 2_000_000:
+            ext = _detect_image_ext(body)
+            mime = TYPE_BY_EXT.get(ext) if ext else ctype.split(";")[0].strip().lower()
+            if mime in EXT_BY_TYPE and 0 < len(body) <= 2_000_000 and _looks_like_image(body):
                 image = f"data:{mime};base64," + base64.b64encode(body).decode()
                 break
     return {"title": p["title"], "site": p["site"], "price": p.get("price") or "",
@@ -1648,17 +1888,17 @@ function gatherViaExt(url){
     let t=null;
     const h=function(e){
       if(e.source!==window||!e.data||e.data.wrResponse!=='gather'||e.data.id!==id)return;
-      const r=e.data.result||{};done(r.error||!r.html?null:r);
+      const r=e.data.result||{};done(r.error||(!r.html&&!r.image_data)?null:r);
     };
     const done=function(v){window.removeEventListener('message',h);clearTimeout(t);resolve(v)};
-    t=setTimeout(function(){done(null)},30000);
+    t=setTimeout(function(){done(null)},35000);
     window.addEventListener('message',h);
     window.postMessage({wrRequest:'gather',id:id,url:url},location.origin);
   });
 }
 async function addItem(url){
   const g=await gatherViaExt(url);
-  return api('/api/add',g?{url:url,html:g.html,image_data:g.image_data||null}:{url:url});
+  return api('/api/add',g?{url:url,html:g.html||undefined,image_data:g.image_data||undefined}:{url:url});
 }
 function refreshExt(){
   const ok=extInstalled();
@@ -3113,7 +3353,7 @@ for _page_name in ("ADMIN_PAGE", "GUEST_PAGE", "LANDING_PAGE", "AUTH_PAGE", "NOT
 EXT_MANIFEST = """{
   "manifest_version": 3,
   "name": "Add to Wedding Registry",
-  "version": "1.3",
+  "version": "1.4",
   "permissions": ["activeTab", "bookmarks", "scripting"],
   "description": "Adds an Add to registry button to shop websites and sends the product to your wedding registry app.",
   "host_permissions": ["__BASE__/*", "<all_urls>"],
@@ -3180,20 +3420,46 @@ async function shrink(blob) {
   return c.convertToBlob({ type: 'image/jpeg', quality: 0.88 });
 }
 
-async function fetchImage(imgUrl) {
+function detectMime(buf, fallback) {
+  var b = new Uint8Array(buf, 0, Math.min(12, buf.byteLength));
+  if (b.length >= 2 && b[0] === 0xff && b[1] === 0xd8) return 'image/jpeg';
+  if (b.length >= 4 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return 'image/png';
+  if (b.length >= 4 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38) return 'image/gif';
+  if (b.length >= 12 && b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 &&
+      b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50) return 'image/webp';
+  if (b.length >= 8 && b[4] === 0x66 && b[5] === 0x74 && b[6] === 0x79 && b[7] === 0x70) return 'image/avif';
+  var t = (fallback || '').split(';')[0].trim().toLowerCase();
+  return /^image\/(jpeg|jpg|png|webp|gif|avif)$/.test(t) ? t : null;
+}
+
+async function fetchOneImage(url, creds) {
   try {
-    if (!/^https?:/i.test(imgUrl)) return null;
-    var r = await fetch(imgUrl, { credentials: 'omit' });
+    var r = await fetch(url, { credentials: creds });
     if (!r.ok) return null;
     var blob = await r.blob();
-    var type = (blob.type || '').toLowerCase();
-    if (!/^image\/(jpeg|jpg|png|webp|gif|avif)$/.test(type) || !blob.size) return null;
+    if (!blob.size) return null;
+    var buf = await blob.arrayBuffer();
+    var type = detectMime(buf, blob.type);
+    if (!type) return null;
+    if (blob.type !== type) blob = new Blob([buf], { type: type });
     if (blob.size > 1500000) {
-      try { blob = await shrink(blob); type = 'image/jpeg'; } catch (e) { return null; }
+      try {
+        var small = await shrink(blob);
+        if (small && small.size) { blob = small; buf = await blob.arrayBuffer(); type = 'image/jpeg'; }
+      } catch (e) { /* keep original if <= 4MB */ }
     }
     if (blob.size > 4000000) return null;
-    return 'data:' + type + ';base64,' + b64(await blob.arrayBuffer());
+    return 'data:' + type + ';base64,' + b64(buf);
   } catch (e) { return null; }
+}
+
+async function fetchImage(imgUrl) {
+  if (!imgUrl) return null;
+  if (/^data:image\//i.test(imgUrl)) return imgUrl.length <= 5500000 ? imgUrl : null;
+  if (!/^https?:/i.test(imgUrl)) return null;
+  return (await fetchOneImage(imgUrl, 'omit'))
+      || (await fetchOneImage(imgUrl, 'include'))
+      || (await fetchOneImage('https://wsrv.nl/?url=' + encodeURIComponent(imgUrl) + '&w=1000&output=jpg', 'omit'));
 }
 
 __COLLECT__
@@ -3202,27 +3468,54 @@ __COLLECT__
 // For links we only have as text (pasted, hover): open the page in a background tab so it runs like a normal visit.
 function renderPage(url) {
   return new Promise(function (resolve) {
-    var tabId = null, done = false;
+    var tabId = null, done = false, timer = null;
     function finish(v) {
       if (done) return; done = true;
+      clearTimeout(timer);
       chrome.tabs.onUpdated.removeListener(onUp);
       if (tabId !== null) chrome.tabs.remove(tabId, function () { void chrome.runtime.lastError; });
       resolve(v);
     }
+    function pokeLazy() {
+      try {
+        window.scrollTo(0, 260);
+        var imgs = document.images;
+        for (var i = 0; i < imgs.length; i++) {
+          if (imgs[i].loading === 'lazy') imgs[i].loading = 'eager';
+        }
+      } catch (e) {}
+    }
+    function poll(triesLeft, best) {
+      if (done) return;
+      chrome.scripting.executeScript({ target: { tabId: tabId }, func: collectPage })
+        .then(function (r) {
+          var h = (r && r[0] && r[0].result) || null;
+          if (h) {
+            best = h;
+            var hasImg = /property=["'](?:og:image|og:image:secure_url|twitter:image|wr:image)["']/i.test(h);
+            var hasPrice = /property=["'](?:product:price:amount|og:price:amount|wr:price)["']/i.test(h) || /"price"\s*:/i.test(h);
+            if (hasImg && hasPrice) { finish(h); return; }
+          }
+          if (triesLeft > 0) setTimeout(function () { poll(triesLeft - 1, best); }, 650);
+          else finish(best);
+        })
+        .catch(function () {
+          if (triesLeft > 0) setTimeout(function () { poll(triesLeft - 1, best); }, 650);
+          else finish(best);
+        });
+    }
     function onUp(id, info) {
       if (id !== tabId || info.status !== 'complete') return;
-      setTimeout(function () {
-        chrome.scripting.executeScript({ target: { tabId: tabId }, func: collectPage })
-          .then(function (r) { finish((r && r[0] && r[0].result) || null); })
-          .catch(function () { finish(null); });
-      }, 2500);
+      chrome.tabs.onUpdated.removeListener(onUp);
+      chrome.scripting.executeScript({ target: { tabId: tabId }, func: pokeLazy }).catch(function () {});
+      setTimeout(function () { poll(11, null); }, 1100);
     }
     chrome.tabs.onUpdated.addListener(onUp);
     chrome.tabs.create({ url: url, active: false }, function (t) {
       if (chrome.runtime.lastError || !t) { finish(null); return; }
       tabId = t.id;
     });
-    setTimeout(function () { finish(null); }, 25000);
+    timer = setTimeout(function () { finish(null); }, 16000);
   });
 }
 
@@ -3230,16 +3523,34 @@ async function prepare(url, html) {
   var fetched = false;
   if (!html) { html = await fetchPage(url); fetched = true; }
   var pv = await call('/api/preview', { url: url, html: html || undefined });
-  if (fetched && (pv.error || !pv.image_url)) {
-    var h2 = await renderPage(url);
-    if (h2) {
-      var pv2 = await call('/api/preview', { url: url, html: h2 });
-      if (!pv2.error && (pv2.image_url || pv.error)) { pv = pv2; html = h2; }
+  if (pv.error) {
+    if (fetched) {
+      var h2 = await renderPage(url);
+      if (h2) {
+        var pv2 = await call('/api/preview', { url: url, html: h2 });
+        if (!pv2.error) { pv = pv2; html = h2; }
+      }
     }
+    if (pv.error) return { error: pv.error };
   }
-  if (pv.error) return { error: pv.error };
   var img = pv.image || null;
   if (!img && pv.image_url) img = await fetchImage(pv.image_url);
+  if (fetched && (!img || !pv.price)) {
+    var h3 = await renderPage(url);
+    if (h3) {
+      var pv3 = await call('/api/preview', { url: url, html: h3 });
+      if (!pv3.error) {
+        var img3 = pv3.image || null;
+        if (!img3 && pv3.image_url) img3 = await fetchImage(pv3.image_url);
+        if (img3) img = img3;
+        if ((!pv.price && pv3.price) || (!img && pv3.image_url) || !html) {
+          html = h3;
+        }
+        if (!pv.price && pv3.price) pv.price = pv3.price;
+        if (!pv.title && pv3.title) pv.title = pv3.title;
+      }
+    }
+  }
   return { html: html, pv: pv, image: img };
 }
 
@@ -3435,441 +3746,4 @@ EXT_CONTENT = r"""(function () {
 EXT_POPUP_HTML = """<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>Add to registry</title>
 <style>
-:root{--bg:#fff;--text:#25222b;--muted:#6d6877;--line:#e0dce6;--accent:#7b3f6e;--accent-text:#fff;--err:#a63a2b;--ok:#2f7d58}
-@media (prefers-color-scheme:dark){:root{--bg:#231f28;--text:#f1eef5;--muted:#a39dae;--line:#3a3442;--accent:#d59ac6;--accent-text:#1d1220;--err:#f08b7a;--ok:#6fcf9f}}
-*{box-sizing:border-box}
-body{margin:0;width:340px;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
-.wrap{padding:16px}
-h1{font-size:16px;margin:0 0 12px}
-#loading{color:var(--muted);padding:18px 0;text-align:center}
-#card{border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-bottom:12px}
-#pic{display:block;width:100%;height:170px;object-fit:contain;background:#fff}
-.info{padding:10px 12px;border-top:1px solid var(--line)}
-#name{font-weight:600;line-height:1.3;max-height:3.9em;overflow:hidden}
-#site{color:var(--muted);font-size:12px;margin-top:2px}
-#price{color:var(--accent);font-weight:700;font-size:17px;margin-top:6px}
-#msg{min-height:1.3em;margin:0 0 10px;font-size:13px;color:var(--muted)}
-#msg.err{color:var(--err)}
-#msg.ok{color:var(--ok);font-weight:600}
-.row{display:flex;gap:8px}
-button{flex:1;padding:10px 12px;border-radius:10px;font:inherit;font-weight:600;cursor:pointer;border:1px solid var(--line);background:transparent;color:var(--text)}
-button.primary{background:var(--accent);color:var(--accent-text);border-color:var(--accent)}
-button:disabled{opacity:.6;cursor:wait}
-a{color:var(--accent);font-size:13px;cursor:pointer;display:block;text-align:center;margin-top:10px}
-[hidden]{display:none!important}
-</style></head><body><div class="wrap">
-<h1>Add this to your registry?</h1>
-<div id="loading">Looking at this page\u2026</div>
-<div id="card" hidden><img id="pic" alt="" hidden><div class="info"><div id="name"></div><div id="site"></div><div id="price" hidden></div></div></div>
-<div id="msg" role="status"></div>
-<div class="row"><button class="primary" id="add" hidden>Add to registry</button><button id="cancel">Cancel</button></div>
-<a id="open" hidden>Open my registry</a>
-</div><script src="popup.js"></script></body></html>
-"""
-
-EXT_POPUP_JS = r"""(function () {
-  var $ = function (id) { return document.getElementById(id); };
-  var BASE = '__BASE__';
-  var url = null, html = null, image = null;
-
-  function normalize(h) {
-    try {
-      var u = new URL(h);
-      if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
-      u.hash = '';
-      if (/PLID\d+/i.test(u.pathname)) u.search = '';
-      return u.href;
-    } catch (e) { return null; }
-  }
-  function send(msg) {
-    return new Promise(function (resolve) {
-      chrome.runtime.sendMessage(msg, function (r) {
-        if (chrome.runtime.lastError || !r) resolve({ error: "Can't reach your registry app. Is it running?" });
-        else resolve(r);
-      });
-    });
-  }
-  function say(text, kind) { $('msg').textContent = text; $('msg').className = kind || ''; }
-  function fail(text) {
-    $('loading').hidden = true; $('add').hidden = true;
-    say(text, 'err'); $('cancel').textContent = 'Close';
-  }
-
-  // Runs inside the shop page itself, so it sees exactly what you see.
-  __COLLECT__
-  function getHtml(tabId) {
-    return chrome.scripting.executeScript({ target: { tabId: tabId }, func: collectPage })
-      .then(function (res) { return (res && res[0] && res[0].result) || null; })
-      .catch(function () { return null; });
-  }
-
-  chrome.tabs.query({ active: true, currentWindow: true }, function (tabs) {
-    url = normalize(tabs && tabs[0] && tabs[0].url);
-    if (!url) { fail('Open a product page on a shop website first, then click the button again.'); return; }
-    getHtml(tabs[0].id).then(function (h) {
-      html = h;
-      return send({ type: 'preview', url: url, html: html });
-    }).then(function (r) {
-      $('loading').hidden = true;
-      if (r.error) { fail(r.error); return; }
-      $('card').hidden = false;
-      $('name').textContent = r.title || url;
-      $('site').textContent = r.site || '';
-      if (r.price) { $('price').textContent = r.price; $('price').hidden = false; }
-      else say('No price was found. You can set one on your registry page after adding.');
-      image = r.image || null;
-      if (r.image) { $('pic').src = r.image; $('pic').hidden = false; }
-      if (r.exists) { say('This item is already on your registry.', 'ok'); $('cancel').textContent = 'Close'; }
-      else $('add').hidden = false;
-    });
-  });
-
-  $('add').addEventListener('click', function () {
-    $('add').disabled = true; $('add').textContent = 'Adding\u2026'; say('');
-    send({ type: 'add', url: url, html: html || undefined, image_data: image || undefined }).then(function (r) {
-      if (r.error) {
-        $('add').disabled = false; $('add').textContent = 'Add to registry'; say(r.error, 'err');
-      } else {
-        $('add').hidden = true; say('Added to your registry \u2713', 'ok');
-        $('cancel').textContent = 'Done'; $('open').hidden = false;
-      }
-    });
-  });
-  $('cancel').addEventListener('click', function () { window.close(); });
-  $('open').addEventListener('click', function () { chrome.tabs.create({ url: BASE + '/admin' }); });
-})();
-"""
-
-EXT_README = """Add to Wedding Registry (browser extension)
-
-1. Keep this folder. Do not delete it.
-2. In Chrome or Edge, open  chrome://extensions  (Edge: edge://extensions).
-3. Turn on Developer mode.
-4. Press Load unpacked and choose this folder.
-
-The extension can also add the Add to registry bookmark to your bookmarks bar for you
-(button in the app's Add many box), which is why it asks for the bookmarks permission.
-
-Then open any shop website while the wedding registry app is running. Click the extension's
-icon (pin it from the puzzle-piece menu) on a product page and a small window asks whether to
-add it. You will also see an Add to registry button at the bottom right, and a + Registry
-button over products when you hover them. When you click one of those buttons the extension reads the product page and picture in your
-browser and sends just the product details to your registry app (shops block the app's server, but never you). The code is in background.js and content.js if you want to read it.
-
-This copy is linked to your account. Do not share it. If you ever need to cut it off, change
-your password with the reset command and download a new copy.
-"""
-
-
-EXT_COLLECT = r'''function collectPage() {
-  try {
-    var head = document.head ? document.head.outerHTML.slice(0, 400000) : '';
-    var pic = '', dbg = '';
-    try {
-      var bestA = 0, k, el, rc, src, area, nat, big = 0, list, bg, m2;
-      var imgs = document.images;
-      for (k = 0; k < imgs.length; k++) {
-        el = imgs[k]; rc = el.getBoundingClientRect();
-        src = el.currentSrc || el.src || el.getAttribute('data-src') || el.getAttribute('data-original') ||
-              el.getAttribute('data-lazy-src') || el.getAttribute('data-zoom-image') || '';
-        if (!src || src.indexOf('data:') === 0) continue;
-        try { src = new URL(src, location.href).href; } catch (e) { continue; }
-        if (!/^https?:/i.test(src) || rc.width < 100 || rc.height < 100) continue;
-        big++;
-        nat = Math.min(el.naturalWidth || 0, el.naturalHeight || 0);
-        area = rc.width * rc.height * (nat >= 200 ? 2 : 1) * (rc.top < window.innerHeight ? 2 : 1);
-        if (/logo|sprite|icon|avatar|badge|payment/i.test(src)) area = area / 10;
-        if (area > bestA) { bestA = area; pic = src; }
-      }
-      dbg = 'imgs=' + imgs.length + ' sized=' + big;
-      if (!pic) {
-        list = document.querySelectorAll('div,figure,a,span,li');
-        for (k = 0; k < list.length && k < 2500; k++) {
-          el = list[k]; rc = el.getBoundingClientRect();
-          if (rc.width < 150 || rc.height < 150 || rc.top > window.innerHeight * 1.5 || rc.bottom < 0) continue;
-          bg = getComputedStyle(el).backgroundImage || '';
-          m2 = /url\(["']?(https?:[^"')]+)/i.exec(bg);
-          if (!m2) continue;
-          area = rc.width * rc.height;
-          if (area > bestA) { bestA = area; pic = m2[1]; }
-        }
-        dbg += ' bg=' + (pic ? 'yes' : 'no');
-      }
-    } catch (e) { dbg += ' err'; }
-    var picTag = (pic ? '<meta property="wr:image" content="' + pic.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;') + '">' : '') +
-                 '<meta name="wr:debug" content="' + dbg + '">';
-    var extra = '', n = 0;
-    document.querySelectorAll('script[type="application/ld+json"]').forEach(function (sc) {
-      if (n > 300000 || (sc.closest && sc.closest('head'))) return;
-      var t = (sc.textContent || '').slice(0, 150000); n += t.length;
-      extra += '<script type="application/ld+json">' + t + '</script>';
-    });
-    return '<html>' + head + picTag + '<body>' + extra + '</body></html>';
-  } catch (e) { return null; }
-}'''
-
-
-def build_extension_zip(token=""):
-    buf = io.BytesIO()
-    files = {
-        "manifest.json": EXT_MANIFEST,
-        "background.js": EXT_BACKGROUND,
-        "content.js": EXT_CONTENT,
-        "popup.html": EXT_POPUP_HTML,
-        "popup.js": EXT_POPUP_JS,
-        "README.txt": EXT_README,
-    }
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        for name, text in files.items():
-            text = (text.replace("__COLLECT__", EXT_COLLECT).replace("__BOOKMARKLET__", json.dumps(BOOKMARKLET)).replace("__BASE__", BASE_URL)
-                    .replace("__TOKEN__", token).replace("__PORT__", str(PORT)))
-            z.writestr("wedding-registry-extension/" + name, text)
-    return buf.getvalue()
-
-
-SECURITY_HEADERS = {
-    "Content-Security-Policy": (
-        "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
-        "script-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
-    ),
-    "X-Content-Type-Options": "nosniff",
-    "Referrer-Policy": "no-referrer",
-    "X-Frame-Options": "DENY",
-}
-if PUBLIC_URL.startswith("https"):
-    SECURITY_HEADERS["Strict-Transport-Security"] = "max-age=31536000"
-
-
-class Handler(BaseHTTPRequestHandler):
-    def log_message(self, *args):
-        pass  # never log request details
-
-    def _send(self, code, ctype, body, extra=None):
-        self.send_response(code)
-        self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        for k, v in SECURITY_HEADERS.items():
-            self.send_header(k, v)
-        for k, v in (extra or {}).items():
-            self.send_header(k, v)
-        self.end_headers()
-        self.wfile.write(body)
-
-    def _json(self, obj, code=200, extra=None):
-        self._send(code, "application/json", json.dumps(obj).encode(), extra)
-
-    def _html(self, page, code=200):
-        self._send(code, "text/html; charset=utf-8", page.encode(), None)
-
-    def _redirect(self, to):
-        self.send_response(302)
-        self.send_header("Location", to)
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-
-    def _ip(self):
-        if PUBLIC_URL:  # running behind your own reverse proxy: it adds the visitor's address
-            fwd = self.headers.get("X-Forwarded-For", "")
-            if fwd:
-                return fwd.split(",")[0].strip()[:64]
-        return self.client_address[0]
-
-    def _sid(self):
-        jar = SimpleCookie()
-        try:
-            jar.load(self.headers.get("Cookie", ""))
-        except Exception:
-            return None
-        m = jar.get("wr_sid")
-        return m.value if m else None
-
-    def _auth(self):
-        """The signed-in account for this request (login cookie, or the extension's token)."""
-        bearer = self.headers.get("Authorization", "")
-        if bearer.startswith("Bearer "):
-            return user_by_token(bearer[7:].strip())
-        sid = self._sid()
-        return user_by_session(sid) if sid else None
-
-    def _cookie(self, sid, max_age):
-        flags = f"Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}"
-        if PUBLIC_URL.startswith("https"):
-            flags += "; Secure"
-        return {"Set-Cookie": f"wr_sid={sid}; {flags}"}
-
-    def do_GET(self):
-        parsed = urllib.parse.urlparse(self.path)
-        path = parsed.path
-        qs = urllib.parse.parse_qs(parsed.query)
-
-        # public pages
-        if path == "/":
-            return self._html(LANDING_PAGE)
-        if path in ("/login", "/signup"):
-            if self._auth():
-                return self._redirect("/admin")
-            return self._html(AUTH_PAGE)
-        if path == "/registry":
-            return self._redirect("/")
-        if path.startswith("/r/"):
-            slug = urllib.parse.unquote(path[3:]).strip("/")
-            if guest_view(slug) is None:
-                return self._html(NOTFOUND_PAGE, 404)
-            return self._html(GUEST_PAGE)
-        if path == "/favicon.ico":
-            return self._send(204, "image/x-icon", b"")
-
-        # public data
-        if path == "/api/me":
-            ctx = self._auth()
-            return self._json({"email": ctx["email"] if ctx else None})
-        if path == "/api/find":
-            return self._json(find_registries((qs.get("q") or [""])[0][:80], self._ip()))
-        if path == "/api/guest/registry":
-            view = guest_view((qs.get("slug") or [""])[0])
-            if view is None:
-                return self._json({"error": "Registry not found."}, 404)
-            return self._json(view)
-        if path.startswith("/img/"):
-            item_id = path[5:]
-            with LOCK:
-                regs = load_data()["registries"]
-            for r in regs:
-                if not r.get("owner"):
-                    continue
-                for it in r["items"]:
-                    if it["id"] == item_id and it.get("image"):
-                        name = Path(it["image"]).name
-                        blob = image_load(name)
-                        if blob is not None:
-                            return self._send(
-                                200, TYPE_BY_EXT.get(Path(name).suffix.lower(), "image/jpeg"),
-                                blob, {"Cache-Control": "private, max-age=86400"},
-                            )
-                        break
-            return self._send(404, "text/plain", b"not found")
-
-        # signed-in pages
-        if path == "/admin":
-            if not self._auth():
-                return self._redirect("/login")
-            return self._html(ADMIN_PAGE)
-        if path in ("/api/admin", "/api/ping", "/orders.csv", "/extension.zip"):
-            ctx = self._auth()
-            if not ctx:
-                return self._json({"error": "Please log in."}, 401)
-            if path == "/api/ping":
-                return self._json({"ok": True})
-            if path == "/api/admin":
-                return self._json(admin_view(ctx))
-            if path == "/extension.zip":
-                return self._send(
-                    200, "application/zip", build_extension_zip(user_token(ctx["uid"])),
-                    {"Content-Disposition": 'attachment; filename="registry-extension.zip"'},
-                )
-            return self._send(
-                200, "text/csv; charset=utf-8", orders_csv(ctx["rid"]).encode("utf-8-sig"),
-                {"Content-Disposition": 'attachment; filename="registry-orders.csv"'},
-            )
-        self._html(NOTFOUND_PAGE, 404)
-
-    def do_POST(self):
-        if self.headers.get("X-Registry") != "1":
-            return self._send(403, "text/plain", b"forbidden")
-        length = int(self.headers.get("Content-Length") or 0)
-        # Only a logged-in extension/page may send the big payloads (page head + product picture).
-        path0 = urllib.parse.urlparse(self.path).path
-        limit = 12_000_000 if path0 in ("/api/add", "/api/preview") and self._auth() else 100_000
-        if length > limit:
-            return self._send(413, "text/plain", b"too large")
-        try:
-            data = json.loads(self.rfile.read(length) or b"{}")
-            if not isinstance(data, dict):
-                raise ValueError
-        except ValueError:
-            return self._json({"error": "Bad request."}, 400)
-        path = urllib.parse.urlparse(self.path).path
-
-        if path in ("/api/signup", "/api/login"):
-            res = (signup if path == "/api/signup" else login)(data, self._ip())
-            sid = res.pop("_sid", None)
-            return self._json(res, 200, self._cookie(sid, SESSION_DAYS * 86400) if sid else None)
-        if path == "/api/logout":
-            sid = self._sid()
-            if sid:
-                logout(sid)
-            return self._json({"ok": True}, 200, self._cookie("", 0))
-        if path == "/api/guest/checkout":
-            return self._json(checkout(data, self._ip()))
-
-        ctx = self._auth()
-        if not ctx:
-            return self._json({"error": "Please log in again."}, 401)
-        rid = ctx["rid"]
-        if path == "/api/add":
-            ph, img = data.get("html"), data.get("image_data")
-            self._json(add_item(rid, str(data.get("url", "")),
-                                ph if isinstance(ph, str) else None,
-                                img if isinstance(img, str) else None))
-        elif path == "/api/preview":
-            ph = data.get("html")
-            self._json(preview_only(rid, str(data.get("url", "")), ph if isinstance(ph, str) else None))
-        elif path == "/api/update":
-            self._json(update_item(rid, str(data.get("id", "")), data))
-        elif path == "/api/remove":
-            self._json(remove_item(rid, str(data.get("id", ""))))
-        elif path == "/api/settings":
-            self._json(update_settings(rid, data))
-        else:
-            self._json({"error": "Not found."}, 404)
-
-
-def main():
-    if "--reset-password" in sys.argv:
-        i = sys.argv.index("--reset-password")
-        email = sys.argv[i + 1] if i + 1 < len(sys.argv) else ""
-        temp = reset_password(email)
-        if temp:
-            print(f"Temporary password for {email}:  {temp}")
-            print("Log in with it, and it works until the account is reset again. All other logins were signed out.")
-        else:
-            print(f"No account found for '{email}'.")
-        return
-    if "--migrate-to-db" in sys.argv:
-        migrate_to_db()
-        return
-    try:
-        init_storage()
-    except Exception as e:
-        print(f"Could not connect to the database: {type(e).__name__}: {e}")
-        print("Check DATABASE_URL. Nothing has been started.")
-        return
-    try:
-        server = ThreadingHTTPServer((BIND, PORT), Handler)
-    except OSError:
-        print(f"Port {PORT} is already in use. Close the other copy and try again.")
-        return
-    print(f"{BRAND} wedding registry is running (TEST MODE: no real payments are taken).")
-    print(f"  Home page       : {BASE_URL}")
-    print(f"  Couples log in  : {BASE_URL}/login")
-    if SHARE and not PUBLIC_URL:
-        print(f"  On your Wi-Fi   : http://{lan_ip()}:{PORT}   (guests open registries from here)")
-    elif not SHARE and not PUBLIC_URL:
-        print("  To let phones on your Wi-Fi open it, restart with:  python wedding_registry.py --share")
-    if USE_DB:
-        print("  Data saved in   : PostgreSQL database (DATABASE_URL)  (contains accounts: keep it private)")
-    else:
-        print(f"  Data saved in   : {DATA_FILE}  (contains accounts: keep it private and back it up)")
-    print("  Forgot a password?  python wedding_registry.py --reset-password someone@example.com")
-    print("Press Ctrl+C to stop.")
-    if not PUBLIC_URL:
-        threading.Timer(0.6, lambda: webbrowser.open(BASE_URL)).start()
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        print("\nStopped.")
-
-
-if __name__ == "__main__":
-    main()
+:root{--bg:#fff;--text:#25222b;--muted:#6d6877;--line:#e0dce6;--accent:#7b3f6
