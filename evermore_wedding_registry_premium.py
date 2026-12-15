@@ -229,6 +229,61 @@ def fetch(url, ua, accept, referer=None, limit=3_000_000, extra=None):
         return body, ctype, charset, resp.geturl()
 
 
+def find_ld_image(parser):
+    """Picture from the page's structured product data (used when there is no og:image)."""
+    for block in parser.ldjson:
+        try:
+            data = json.loads(block)
+        except ValueError:
+            continue
+        for d in _walk(data):
+            img = d.get("image")
+            if isinstance(img, list):
+                img = img[0] if img else None
+            if isinstance(img, dict):
+                img = img.get("url") or img.get("contentUrl")
+            if isinstance(img, str) and img.strip():
+                return img
+    return None
+
+
+def find_ld_name(parser):
+    for block in parser.ldjson:
+        try:
+            data = json.loads(block)
+        except ValueError:
+            continue
+        for d in _walk(data):
+            if "offers" in d and isinstance(d.get("name"), str) and d["name"].strip():
+                return d["name"].strip()
+    return ""
+
+
+def _looks_like_image(b):
+    return (b[:2] == b"\xff\xd8" or b[:4] == b"\x89PNG" or b[:4] == b"GIF8"
+            or (b[:4] == b"RIFF" and b[8:12] == b"WEBP") or b[4:8] == b"ftyp")
+
+
+def save_image_data(data_url, item_id):
+    """Stores a picture the browser extension downloaded for us (as a data: URL)."""
+    m = re.match(r"^data:(image/[a-z0-9.+-]+);base64,(.+)$", data_url or "", re.S | re.I)
+    if not m:
+        return None
+    mime = m.group(1).lower()
+    ext = EXT_BY_TYPE.get(mime)
+    if not ext:
+        return None
+    try:
+        body = base64.b64decode(m.group(2), validate=False)
+    except Exception:
+        return None
+    if not (0 < len(body) <= MAX_IMAGE) or not _looks_like_image(body):
+        return None
+    name = item_id + ext
+    image_store(name, body)
+    return name
+
+
 def _preview_from_html(text, final_url):
     """Returns (result_or_None, problem_text, was_blocked)."""
     parser = MetaParser()
@@ -248,9 +303,13 @@ def _preview_from_html(text, final_url):
         or parser.meta.get("twitter:image:src")
     )
     if not image:
+        image = find_ld_image(parser)
+    if not image:
         return None, "This page did not provide a preview picture.", False
     image = urllib.parse.urljoin(final_url, html.unescape(image.strip()))
     site = parser.meta.get("og:site_name") or urllib.parse.urlparse(final_url).hostname
+    if not title:
+        title = find_ld_name(parser)
     return {"image": image, "title": title, "site": site, "price": find_price(parser)}, "", False
 
 
@@ -354,9 +413,9 @@ def get_preview(link):
     detail = " | ".join(attempts)
     print(f"[preview] ALL METHODS FAILED for {link}: {detail}")
     if blocked:
-        return {"error": f"Build 2: every route to this shop was refused ({detail}). "
+        return {"error": f"Build 3: every route to this shop was refused ({detail}). "
                          "See the troubleshooting notes for the next step."}
-    return {"error": f"{last_problem} (Build 2: {detail})"}
+    return {"error": f"{last_problem} (Build 3: {detail})"}
 
 
 APP_DIR = Path(__file__).resolve().parent
@@ -666,7 +725,7 @@ def download_image(url, ref, item_id):
     return None
 
 
-def add_item(rid, link):
+def add_item(rid, link, page_html=None, image_data=None):
     link = link.strip()
     if not link.lower().startswith(("http://", "https://")):
         link = "https://" + link
@@ -676,7 +735,12 @@ def add_item(rid, link):
             return {"error": "Registry not found."}
         if any(i["url"] == link for i in r["items"]):
             return {"error": "That item is already on the registry."}
-    preview = get_preview(link)
+    preview = None
+    if page_html:
+        # The browser extension already loaded the page, so no need to ask the shop (which blocks us).
+        preview, _, _ = _preview_from_html(page_html, link)
+    if not preview:
+        preview = get_preview(link)
     if "error" in preview:
         return preview
     item_id = uuid.uuid4().hex[:10]
@@ -690,7 +754,8 @@ def add_item(rid, link):
         "price": price,
         "amount": amount,
         "currency": currency,
-        "image": download_image(preview["image"], link, item_id),
+        "image": (save_image_data(image_data, item_id) if image_data else None)
+                 or download_image(preview["image"], link, item_id),
         "bought": False,
     }
     with LOCK:
@@ -703,7 +768,7 @@ def add_item(rid, link):
     return {"ok": True}
 
 
-def preview_only(rid, link):
+def preview_only(rid, link, page_html=None):
     """Looks up a product for the browser extension's popup without saving anything."""
     link = link.strip()
     if not link.lower().startswith(("http://", "https://")):
@@ -711,6 +776,12 @@ def preview_only(rid, link):
     with LOCK:
         r = _reg(load_data(), rid)
         exists = bool(r) and any(i["url"] == link for i in r["items"])
+    if page_html:
+        p, _, _ = _preview_from_html(page_html, link)
+        if p:
+            # Picture is downloaded by the browser, not by this server.
+            return {"title": p["title"], "site": p["site"], "price": p.get("price") or "",
+                    "image": None, "image_url": p["image"], "exists": exists}
     p = get_preview(link)
     if "error" in p:
         return p
@@ -726,7 +797,7 @@ def preview_only(rid, link):
                 image = f"data:{mime};base64," + base64.b64encode(body).decode()
                 break
     return {"title": p["title"], "site": p["site"], "price": p.get("price") or "",
-            "image": image, "exists": exists}
+            "image": image, "image_url": p["image"], "exists": exists}
 
 
 def update_item(rid, item_id, fields):
@@ -1356,7 +1427,7 @@ $('add').addEventListener('submit',async ev=>{
   if(!/^https?:\/\//i.test(link))link='https://'+link;
   $('go').disabled=true;setStatus('Adding item\u2026');
   try{
-    const d=await api('/api/add',{url:link});
+    const d=await addItem(link);
     if(d.error)throw new Error(d.error);
     $('url').value='';setStatus('');await load();
   }catch(err){setStatus(err.message||'Something went wrong.',true)}
@@ -1443,7 +1514,7 @@ async function runBulk(){
     const u=todo[i];
     setRowStatus(u,'','Adding\u2026');
     $('bulk-msg').textContent='Adding '+(i+1)+' of '+todo.length+'\u2026';
-    let d;try{d=await api('/api/add',{url:u})}catch(e){d={error:'Could not reach the app.'}}
+    let d;try{d=await addItem(u)}catch(e){d={error:'Could not reach the app.'}}
     if(d.error){setRowStatus(u,'err',d.error);failed.push(u)}else{setRowStatus(u,'ok','Added \u2713');added++}
     await sleep(300);
   }
@@ -1503,7 +1574,7 @@ async function pumpDrops(){
   while(dropQ.length){
     const u=dropQ.shift();
     setStatus('Adding '+prettyName(u)+(dropQ.length?' ('+dropQ.length+' more waiting)':'')+'\u2026');
-    let d;try{d=await api('/api/add',{url:u})}catch(e){d={error:'Could not reach the app.'}}
+    let d;try{d=await addItem(u)}catch(e){d={error:'Could not reach the app.'}}
     if(d.error)errors.push(prettyName(u)+': '+d.error);else{added++;await load()}
   }
   dropBusy=false;
@@ -1551,6 +1622,25 @@ function openShop(){
 $('shop-open').onclick=openShop;
 $('shop-url').addEventListener('keydown',e=>{if(e.key==='Enter')openShop()});
 const extInstalled=()=>document.documentElement.dataset.wrExtension==='1';
+function gatherViaExt(url){
+  return new Promise(function(resolve){
+    if(!extInstalled()){resolve(null);return}
+    const id=Math.random().toString(36).slice(2);
+    let t=null;
+    const h=function(e){
+      if(e.source!==window||!e.data||e.data.wrResponse!=='gather'||e.data.id!==id)return;
+      const r=e.data.result||{};done(r.error||!r.html?null:r);
+    };
+    const done=function(v){window.removeEventListener('message',h);clearTimeout(t);resolve(v)};
+    t=setTimeout(function(){done(null)},30000);
+    window.addEventListener('message',h);
+    window.postMessage({wrRequest:'gather',id:id,url:url},location.origin);
+  });
+}
+async function addItem(url){
+  const g=await gatherViaExt(url);
+  return api('/api/add',g?{url:url,html:g.html,image_data:g.image_data||null}:{url:url});
+}
 function refreshExt(){
   const ok=extInstalled();
   $('bm-auto-box').hidden=!ok;
@@ -3004,10 +3094,10 @@ for _page_name in ("ADMIN_PAGE", "GUEST_PAGE", "LANDING_PAGE", "AUTH_PAGE", "NOT
 EXT_MANIFEST = """{
   "manifest_version": 3,
   "name": "Add to Wedding Registry",
-  "version": "1.2",
-  "permissions": ["activeTab", "bookmarks"],
+  "version": "1.3",
+  "permissions": ["activeTab", "bookmarks", "scripting"],
   "description": "Adds an Add to registry button to shop websites and sends the product to your wedding registry app.",
-  "host_permissions": ["__BASE__/*"],
+  "host_permissions": ["__BASE__/*", "<all_urls>"],
   "background": { "service_worker": "background.js" },
   "action": { "default_title": "Add this page to your wedding registry", "default_popup": "popup.html" },
   "content_scripts": [
@@ -3044,6 +3134,59 @@ function call(path, body) {
     .catch(function () { return { error: "Can't reach your registry app. Is it running?", offline: true }; });
 }
 
+// The shop blocks the registry's server, but never blocks you. So the browser (this extension)
+// reads the product page and its picture, and the app only receives the finished result.
+function b64(buf) {
+  var b = new Uint8Array(buf), s = '', i, n = 8192;
+  for (i = 0; i < b.length; i += n) s += String.fromCharCode.apply(null, b.subarray(i, i + n));
+  return btoa(s);
+}
+
+async function fetchPage(url) {
+  try {
+    var r = await fetch(url, { credentials: 'include', redirect: 'follow',
+      headers: { 'Accept': 'text/html,application/xhtml+xml,*/*;q=0.8' } });
+    if (!r.ok) return null;
+    var ct = r.headers.get('content-type') || '';
+    if (ct.indexOf('html') < 0) return null;
+    return (await r.text()).slice(0, 800000);
+  } catch (e) { return null; }
+}
+
+async function shrink(blob) {
+  var bmp = await createImageBitmap(blob);
+  var k = Math.min(1, 1200 / Math.max(bmp.width, bmp.height));
+  var c = new OffscreenCanvas(Math.max(1, Math.round(bmp.width * k)), Math.max(1, Math.round(bmp.height * k)));
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  return c.convertToBlob({ type: 'image/jpeg', quality: 0.88 });
+}
+
+async function fetchImage(imgUrl) {
+  try {
+    if (!/^https?:/i.test(imgUrl)) return null;
+    var r = await fetch(imgUrl, { credentials: 'omit' });
+    if (!r.ok) return null;
+    var blob = await r.blob();
+    var type = (blob.type || '').toLowerCase();
+    if (!/^image\/(jpeg|jpg|png|webp|gif|avif)$/.test(type) || !blob.size) return null;
+    if (blob.size > 1500000) {
+      try { blob = await shrink(blob); type = 'image/jpeg'; } catch (e) { return null; }
+    }
+    if (blob.size > 4000000) return null;
+    return 'data:' + type + ';base64,' + b64(await blob.arrayBuffer());
+  } catch (e) { return null; }
+}
+
+// Gets the page (given, or fetched here), asks the app to read it, then downloads the picture here.
+async function prepare(url, html) {
+  if (!html) html = await fetchPage(url);
+  var pv = await call('/api/preview', { url: url, html: html || undefined });
+  if (pv.error) return { error: pv.error };
+  var img = pv.image || null;
+  if (!img && pv.image_url) img = await fetchImage(pv.image_url);
+  return { html: html, pv: pv, image: img };
+}
+
 chrome.runtime.onMessage.addListener(function (msg, sender, send) {
   if (msg.type === 'ping') {
     call('/api/ping').then(function (r) { send({ ok: !!r.ok }); });
@@ -3054,11 +3197,29 @@ chrome.runtime.onMessage.addListener(function (msg, sender, send) {
     return true;
   }
   if (msg.type === 'preview') {
-    call('/api/preview', { url: msg.url }).then(send);
+    prepare(msg.url, msg.html).then(function (p) {
+      if (p.error) { send({ error: p.error }); return; }
+      var r = p.pv; r.image = p.image; send(r);
+    }).catch(function () { send({ error: 'The extension could not read this page.' }); });
     return true;
   }
   if (msg.type === 'add') {
-    call('/api/add', { url: msg.url }).then(send);
+    (async function () {
+      var html = msg.html, img = msg.image_data;
+      if (!html || !img) {
+        var p = await prepare(msg.url, html);
+        if (p.error) { send({ error: p.error }); return; }
+        html = p.html; img = p.image;
+      }
+      send(await call('/api/add', { url: msg.url, html: html || undefined, image_data: img || undefined }));
+    })().catch(function () { send({ error: 'The extension could not add this item.' }); });
+    return true;
+  }
+  if (msg.type === 'gather') {
+    prepare(msg.url, null).then(function (p) {
+      if (p.error) send({ error: p.error });
+      else send({ html: p.html, image_data: p.image });
+    }).catch(function () { send({ error: 'The extension could not read this page.' }); });
     return true;
   }
 });
@@ -3071,11 +3232,19 @@ EXT_CONTENT = r"""(function () {
     if (meta.content === 'admin' && own) {
       document.documentElement.dataset.wrExtension = '1';
       window.addEventListener('message', function (e) {
-        if (e.source !== window || !e.data || e.data.wrRequest !== 'bookmark') return;
-        chrome.runtime.sendMessage({ type: 'bookmark' }, function (r) {
-          var result = (chrome.runtime.lastError || !r) ? { error: 'The extension did not answer.' } : r;
-          window.postMessage({ wrResponse: 'bookmark', result: result }, location.origin);
-        });
+        if (e.source !== window || !e.data) return;
+        if (e.data.wrRequest === 'bookmark') {
+          chrome.runtime.sendMessage({ type: 'bookmark' }, function (r) {
+            var result = (chrome.runtime.lastError || !r) ? { error: 'The extension did not answer.' } : r;
+            window.postMessage({ wrResponse: 'bookmark', result: result }, location.origin);
+          });
+        } else if (e.data.wrRequest === 'gather') {
+          var id = e.data.id;
+          chrome.runtime.sendMessage({ type: 'gather', url: String(e.data.url || '') }, function (r) {
+            var result = (chrome.runtime.lastError || !r) ? { error: 'The extension did not answer.' } : r;
+            window.postMessage({ wrResponse: 'gather', id: id, result: result }, location.origin);
+          });
+        }
       });
     }
     return;
@@ -3114,6 +3283,20 @@ EXT_CONTENT = r"""(function () {
   }
   function style(el, s) { Object.assign(el.style, s); return el; }
 
+  // The page exactly as your browser sees it: its head (title, picture, price tags) plus any product data.
+  function collectPage() {
+    try {
+      var head = document.head ? document.head.outerHTML.slice(0, 400000) : '';
+      var extra = '', n = 0;
+      document.querySelectorAll('script[type="application/ld+json"]').forEach(function (sc) {
+        if (n > 300000 || (sc.closest && sc.closest('head'))) return;
+        var t = (sc.textContent || '').slice(0, 150000); n += t.length;
+        extra += '<script type="application/ld+json">' + t + '</script>';
+      });
+      return '<html>' + head + '<body>' + extra + '</body></html>';
+    } catch (e) { return null; }
+  }
+
   var built = false, checking = false;
 
   function build() {
@@ -3149,12 +3332,12 @@ EXT_CONTENT = r"""(function () {
     }
     function label() { return isProduct(location.href) ? '+ Add this item to registry' : '+ Add this page to registry'; }
     function hbLabel() { return '+ Registry'; }
-    function add(url, btn, idle) {
+    function add(url, btn, idle, pageHtml) {
       if (!url) { toast('This link cannot be added.', true); return; }
       if (btn.dataset.hold) return;
       btn.dataset.hold = '1';
       btn.textContent = 'Adding\u2026';
-      send({ type: 'add', url: url }).then(function (r) {
+      send({ type: 'add', url: url, html: pageHtml || undefined }).then(function (r) {
         if (r.error) {
           delete btn.dataset.hold; btn.textContent = idle(); toast(r.error, true);
         } else {
@@ -3166,7 +3349,7 @@ EXT_CONTENT = r"""(function () {
 
     pill.textContent = label();
     setInterval(function () { if (!pill.dataset.hold) pill.textContent = label(); }, 1000);
-    pill.addEventListener('click', function () { add(normalize(location.href), pill, label); });
+    pill.addEventListener('click', function () { add(normalize(location.href), pill, label, collectPage()); });
 
     var hoverLink = null, hideTimer = null;
     function hide() { hb.style.display = 'none'; hoverLink = null; }
@@ -3242,7 +3425,7 @@ a{color:var(--accent);font-size:13px;cursor:pointer;display:block;text-align:cen
 EXT_POPUP_JS = r"""(function () {
   var $ = function (id) { return document.getElementById(id); };
   var BASE = '__BASE__';
-  var url = null;
+  var url = null, html = null, image = null;
 
   function normalize(h) {
     try {
@@ -3267,10 +3450,32 @@ EXT_POPUP_JS = r"""(function () {
     say(text, 'err'); $('cancel').textContent = 'Close';
   }
 
+  // Runs inside the shop page itself, so it sees exactly what you see.
+  function collectPage() {
+    try {
+      var head = document.head ? document.head.outerHTML.slice(0, 400000) : '';
+      var extra = '', n = 0;
+      document.querySelectorAll('script[type="application/ld+json"]').forEach(function (sc) {
+        if (n > 300000 || (sc.closest && sc.closest('head'))) return;
+        var t = (sc.textContent || '').slice(0, 150000); n += t.length;
+        extra += '<script type="application/ld+json">' + t + '</script>';
+      });
+      return '<html>' + head + '<body>' + extra + '</body></html>';
+    } catch (e) { return null; }
+  }
+  function getHtml(tabId) {
+    return chrome.scripting.executeScript({ target: { tabId: tabId }, func: collectPage })
+      .then(function (res) { return (res && res[0] && res[0].result) || null; })
+      .catch(function () { return null; });
+  }
+
   chrome.tabs.query({ active: true, currentWindow: true }, function (tabs) {
     url = normalize(tabs && tabs[0] && tabs[0].url);
     if (!url) { fail('Open a product page on a shop website first, then click the button again.'); return; }
-    send({ type: 'preview', url: url }).then(function (r) {
+    getHtml(tabs[0].id).then(function (h) {
+      html = h;
+      return send({ type: 'preview', url: url, html: html });
+    }).then(function (r) {
       $('loading').hidden = true;
       if (r.error) { fail(r.error); return; }
       $('card').hidden = false;
@@ -3278,6 +3483,7 @@ EXT_POPUP_JS = r"""(function () {
       $('site').textContent = r.site || '';
       if (r.price) { $('price').textContent = r.price; $('price').hidden = false; }
       else say('No price was found. You can set one on your registry page after adding.');
+      image = r.image || null;
       if (r.image) { $('pic').src = r.image; $('pic').hidden = false; }
       if (r.exists) { say('This item is already on your registry.', 'ok'); $('cancel').textContent = 'Close'; }
       else $('add').hidden = false;
@@ -3286,7 +3492,7 @@ EXT_POPUP_JS = r"""(function () {
 
   $('add').addEventListener('click', function () {
     $('add').disabled = true; $('add').textContent = 'Adding\u2026'; say('');
-    send({ type: 'add', url: url }).then(function (r) {
+    send({ type: 'add', url: url, html: html || undefined, image_data: image || undefined }).then(function (r) {
       if (r.error) {
         $('add').disabled = false; $('add').textContent = 'Add to registry'; say(r.error, 'err');
       } else {
@@ -3313,8 +3519,8 @@ The extension can also add the Add to registry bookmark to your bookmarks bar fo
 Then open any shop website while the wedding registry app is running. Click the extension's
 icon (pin it from the puzzle-piece menu) on a product page and a small window asks whether to
 add it. You will also see an Add to registry button at the bottom right, and a + Registry
-button over products when you hover them. The extension only sends a link to the app on your own computer when you
-click one of those buttons. The code is in background.js and content.js if you want to read it.
+button over products when you hover them. When you click one of those buttons the extension reads the product page and picture in your
+browser and sends just the product details to your registry app (shops block the app's server, but never you). The code is in background.js and content.js if you want to read it.
 
 This copy is linked to your account. Do not share it. If you ever need to cut it off, change
 your password with the reset command and download a new copy.
@@ -3490,7 +3696,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("X-Registry") != "1":
             return self._send(403, "text/plain", b"forbidden")
         length = int(self.headers.get("Content-Length") or 0)
-        if length > 100_000:
+        # Only a logged-in extension/page may send the big payloads (page head + product picture).
+        path0 = urllib.parse.urlparse(self.path).path
+        limit = 12_000_000 if path0 in ("/api/add", "/api/preview") and self._auth() else 100_000
+        if length > limit:
             return self._send(413, "text/plain", b"too large")
         try:
             data = json.loads(self.rfile.read(length) or b"{}")
@@ -3517,9 +3726,13 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": "Please log in again."}, 401)
         rid = ctx["rid"]
         if path == "/api/add":
-            self._json(add_item(rid, str(data.get("url", ""))))
+            ph, img = data.get("html"), data.get("image_data")
+            self._json(add_item(rid, str(data.get("url", "")),
+                                ph if isinstance(ph, str) else None,
+                                img if isinstance(img, str) else None))
         elif path == "/api/preview":
-            self._json(preview_only(rid, str(data.get("url", ""))))
+            ph = data.get("html")
+            self._json(preview_only(rid, str(data.get("url", "")), ph if isinstance(ph, str) else None))
         elif path == "/api/update":
             self._json(update_item(rid, str(data.get("id", "")), data))
         elif path == "/api/remove":
