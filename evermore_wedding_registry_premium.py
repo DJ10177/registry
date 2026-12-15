@@ -305,6 +305,8 @@ def _preview_from_html(text, final_url):
     if not image:
         image = find_ld_image(parser)
     if not image:
+        image = parser.meta.get("wr:image")
+    if not image:
         return None, "This page did not provide a preview picture.", False
     image = urllib.parse.urljoin(final_url, html.unescape(image.strip()))
     site = parser.meta.get("og:site_name") or urllib.parse.urlparse(final_url).hostname
@@ -360,13 +362,13 @@ def _via_scraper(link):
     return _preview_from_html(body.decode(charset, errors="replace"), link)
 
 
-def get_preview(link):
+def get_preview(link, note=None):
     if not is_safe_url(link):
         return {"error": "That doesn't look like a valid web link."}
 
     last_problem = "Could not read that page."
     blocked = False
-    attempts = []
+    attempts = [note] if note else []
 
     # 1) Ask the shop directly (works for shops that don't block cloud servers).
     for ua in USER_AGENTS:
@@ -413,9 +415,9 @@ def get_preview(link):
     detail = " | ".join(attempts)
     print(f"[preview] ALL METHODS FAILED for {link}: {detail}")
     if blocked:
-        return {"error": f"Build 3: every route to this shop was refused ({detail}). "
+        return {"error": f"Build 4: every route to this shop was refused ({detail}). "
                          "See the troubleshooting notes for the next step."}
-    return {"error": f"{last_problem} (Build 3: {detail})"}
+    return {"error": f"{last_problem} (Build 4: {detail})"}
 
 
 APP_DIR = Path(__file__).resolve().parent
@@ -725,6 +727,16 @@ def download_image(url, ref, item_id):
     return None
 
 
+def _from_browser(page_html, link):
+    """Reads the page data the browser extension sent. Returns (preview_or_None, note_for_errors)."""
+    if not page_html:
+        return None, "browser data: none received (old extension, or extension not installed)"
+    res, problem, was_blocked = _preview_from_html(page_html, link)
+    if res:
+        return res, ""
+    return None, "browser data: " + ("shop showed a robot check" if was_blocked else (problem or "unreadable"))
+
+
 def add_item(rid, link, page_html=None, image_data=None):
     link = link.strip()
     if not link.lower().startswith(("http://", "https://")):
@@ -735,12 +747,9 @@ def add_item(rid, link, page_html=None, image_data=None):
             return {"error": "Registry not found."}
         if any(i["url"] == link for i in r["items"]):
             return {"error": "That item is already on the registry."}
-    preview = None
-    if page_html:
-        # The browser extension already loaded the page, so no need to ask the shop (which blocks us).
-        preview, _, _ = _preview_from_html(page_html, link)
+    preview, note = _from_browser(page_html, link)
     if not preview:
-        preview = get_preview(link)
+        preview = get_preview(link, note)
     if "error" in preview:
         return preview
     item_id = uuid.uuid4().hex[:10]
@@ -776,13 +785,12 @@ def preview_only(rid, link, page_html=None):
     with LOCK:
         r = _reg(load_data(), rid)
         exists = bool(r) and any(i["url"] == link for i in r["items"])
-    if page_html:
-        p, _, _ = _preview_from_html(page_html, link)
-        if p:
-            # Picture is downloaded by the browser, not by this server.
-            return {"title": p["title"], "site": p["site"], "price": p.get("price") or "",
-                    "image": None, "image_url": p["image"], "exists": exists}
-    p = get_preview(link)
+    p, note = _from_browser(page_html, link)
+    if p:
+        # Picture is downloaded by the browser, not by this server.
+        return {"title": p["title"], "site": p["site"], "price": p.get("price") or "",
+                "image": None, "image_url": p["image"], "exists": exists}
+    p = get_preview(link, note)
     if "error" in p:
         return p
     image = None
@@ -3287,13 +3295,26 @@ EXT_CONTENT = r"""(function () {
   function collectPage() {
     try {
       var head = document.head ? document.head.outerHTML.slice(0, 400000) : '';
+      var pic = '';
+      try {
+        var bestA = 0, im, k, rc, nw, nh, src, area;
+        for (k = 0; k < document.images.length; k++) {
+          im = document.images[k]; rc = im.getBoundingClientRect();
+          nw = im.naturalWidth || 0; nh = im.naturalHeight || 0;
+          src = im.currentSrc || im.src || '';
+          if (!/^https?:/i.test(src) || nw < 200 || nh < 200 || rc.width < 120 || rc.height < 120) continue;
+          area = rc.width * rc.height * (rc.top < window.innerHeight ? 2 : 1);
+          if (area > bestA) { bestA = area; pic = src; }
+        }
+      } catch (e) {}
+      var picTag = pic ? '<meta property="wr:image" content="' + pic.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;') + '">' : '';
       var extra = '', n = 0;
       document.querySelectorAll('script[type="application/ld+json"]').forEach(function (sc) {
         if (n > 300000 || (sc.closest && sc.closest('head'))) return;
         var t = (sc.textContent || '').slice(0, 150000); n += t.length;
         extra += '<script type="application/ld+json">' + t + '</script>';
       });
-      return '<html>' + head + '<body>' + extra + '</body></html>';
+      return '<html>' + head + picTag + '<body>' + extra + '</body></html>';
     } catch (e) { return null; }
   }
 
@@ -3454,13 +3475,26 @@ EXT_POPUP_JS = r"""(function () {
   function collectPage() {
     try {
       var head = document.head ? document.head.outerHTML.slice(0, 400000) : '';
+      var pic = '';
+      try {
+        var bestA = 0, im, k, rc, nw, nh, src, area;
+        for (k = 0; k < document.images.length; k++) {
+          im = document.images[k]; rc = im.getBoundingClientRect();
+          nw = im.naturalWidth || 0; nh = im.naturalHeight || 0;
+          src = im.currentSrc || im.src || '';
+          if (!/^https?:/i.test(src) || nw < 200 || nh < 200 || rc.width < 120 || rc.height < 120) continue;
+          area = rc.width * rc.height * (rc.top < window.innerHeight ? 2 : 1);
+          if (area > bestA) { bestA = area; pic = src; }
+        }
+      } catch (e) {}
+      var picTag = pic ? '<meta property="wr:image" content="' + pic.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;') + '">' : '';
       var extra = '', n = 0;
       document.querySelectorAll('script[type="application/ld+json"]').forEach(function (sc) {
         if (n > 300000 || (sc.closest && sc.closest('head'))) return;
         var t = (sc.textContent || '').slice(0, 150000); n += t.length;
         extra += '<script type="application/ld+json">' + t + '</script>';
       });
-      return '<html>' + head + '<body>' + extra + '</body></html>';
+      return '<html>' + head + picTag + '<body>' + extra + '</body></html>';
     } catch (e) { return null; }
   }
   function getHtml(tabId) {
