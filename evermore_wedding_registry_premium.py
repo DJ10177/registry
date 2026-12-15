@@ -210,7 +210,7 @@ def _make_ssl_context():
 SSL_CONTEXT = _make_ssl_context()
 
 
-def fetch(url, ua, accept, referer=None, limit=3_000_000):
+def fetch(url, ua, accept, referer=None, limit=3_000_000, extra=None):
     headers = {
         "User-Agent": ua,
         "Accept": accept,
@@ -219,6 +219,8 @@ def fetch(url, ua, accept, referer=None, limit=3_000_000):
     }
     if referer:
         headers["Referer"] = referer
+    if extra:
+        headers.update(extra)
     req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=15, context=SSL_CONTEXT) as resp:
         body = resp.read(limit)
@@ -227,12 +229,65 @@ def fetch(url, ua, accept, referer=None, limit=3_000_000):
         return body, ctype, charset, resp.geturl()
 
 
+def _preview_from_html(text, final_url):
+    """Returns (result_or_None, problem_text, was_blocked)."""
+    parser = MetaParser()
+    parser.feed(text)
+    title = (
+        parser.meta.get("og:title")
+        or parser.meta.get("twitter:title")
+        or parser.title
+        or ""
+    ).strip()
+    if any(w in title.lower() for w in BLOCK_WORDS):
+        return None, "", True
+    image = (
+        parser.meta.get("og:image")
+        or parser.meta.get("og:image:url")
+        or parser.meta.get("twitter:image")
+        or parser.meta.get("twitter:image:src")
+    )
+    if not image:
+        return None, "This page did not provide a preview picture.", False
+    image = urllib.parse.urljoin(final_url, html.unescape(image.strip()))
+    site = parser.meta.get("og:site_name") or urllib.parse.urlparse(final_url).hostname
+    return {"image": image, "title": title, "site": site, "price": find_price(parser)}, "", False
+
+
+def _via_reader(link):
+    """Fallback 1: a free page-reader service fetches the page from its own network
+    (shops tend to block cloud hosts like Render, but not these)."""
+    body, _, charset, _ = fetch(
+        "https://r.jina.ai/" + link, USER_AGENTS[0], "text/html,*/*;q=0.8",
+        limit=3_000_000, extra={"X-Return-Format": "html"},
+    )
+    return _preview_from_html(body.decode(charset, errors="replace"), link)
+
+
+def _via_microlink(link):
+    """Fallback 2: Microlink's link-preview API (free tier, optional MICROLINK_KEY)."""
+    headers = {"x-api-key": os.environ["MICROLINK_KEY"]} if os.environ.get("MICROLINK_KEY") else None
+    api = "https://api.microlink.io/?url=" + urllib.parse.quote(link, safe="")
+    body, _, charset, _ = fetch(api, USER_AGENTS[0], "application/json", limit=1_000_000, extra=headers)
+    d = json.loads(body.decode(charset, errors="replace")).get("data") or {}
+    image = (d.get("image") or {}).get("url")
+    if not image:
+        return None, "This page did not provide a preview picture.", False
+    title = (d.get("title") or "").strip()
+    if any(w in title.lower() for w in BLOCK_WORDS):
+        return None, "", True
+    site = d.get("publisher") or urllib.parse.urlparse(link).hostname
+    return {"image": image, "title": title, "site": site, "price": None}, "", False
+
+
 def get_preview(link):
     if not is_safe_url(link):
         return {"error": "That doesn't look like a valid web link."}
 
     last_problem = "Could not read that page."
     blocked = False
+
+    # 1) Ask the shop directly (works for shops that don't block cloud servers).
     for ua in USER_AGENTS:
         try:
             body, _, charset, final_url = fetch(
@@ -247,33 +302,22 @@ def get_preview(link):
             print(f"[preview] {link} failed with {type(e).__name__}: {e}")
             last_problem = "Could not reach that page. Check the link and your connection."
             continue
+        result, problem, was_blocked = _preview_from_html(body.decode(charset, errors="replace"), final_url)
+        if result:
+            return result
+        blocked = blocked or was_blocked
+        last_problem = problem or last_problem
 
-        parser = MetaParser()
-        parser.feed(body.decode(charset, errors="replace"))
-        title = (
-            parser.meta.get("og:title")
-            or parser.meta.get("twitter:title")
-            or parser.title
-            or ""
-        ).strip()
-
-        if any(w in title.lower() for w in BLOCK_WORDS):
-            blocked = True
+    # 2) Shop refused us (typical from Render's datacentre IPs): go through a fallback.
+    for name, getter in (("reader", _via_reader), ("microlink", _via_microlink)):
+        try:
+            result, problem, was_blocked = getter(link)
+        except Exception as e:
+            print(f"[preview] fallback {name} failed for {link}: {type(e).__name__}: {e}")
             continue
-
-        image = (
-            parser.meta.get("og:image")
-            or parser.meta.get("og:image:url")
-            or parser.meta.get("twitter:image")
-            or parser.meta.get("twitter:image:src")
-        )
-        if not image:
-            last_problem = "This page did not provide a preview picture."
-            continue
-
-        image = urllib.parse.urljoin(final_url, html.unescape(image.strip()))
-        site = parser.meta.get("og:site_name") or urllib.parse.urlparse(final_url).hostname
-        return {"image": image, "title": title, "site": site, "price": find_price(parser)}
+        if result:
+            print(f"[preview] {link} recovered via {name}")
+            return result
 
     if blocked:
         return {"error": "This shop blocked the request, so no product picture is available."}
@@ -574,6 +618,16 @@ def download_image(url, ref, item_id):
             name = item_id + ext
             image_store(name, body)
             return name
+    # Shop's image server refused us too: fetch it through a public image proxy.
+    try:
+        proxy = "https://images.weserv.nl/?url=" + urllib.parse.quote(url, safe="") + "&w=1000&output=jpg"
+        body, ctype, _, _ = fetch(proxy, USER_AGENTS[0], "image/*,*/*;q=0.8", None, MAX_IMAGE + 1)
+        if ctype.lower().startswith("image/") and 0 < len(body) <= MAX_IMAGE:
+            name = item_id + ".jpg"
+            image_store(name, body)
+            return name
+    except Exception as e:
+        print(f"[image] proxy fallback failed for {url}: {type(e).__name__}: {e}")
     return None
 
 
