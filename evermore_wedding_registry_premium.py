@@ -1,0 +1,3491 @@
+#!/usr/bin/env python3
+"""
+Wedding registry - the couple adds gifts by pasting product links; guests add gifts to a
+cart and check out; paid gifts are marked as bought.
+
+TEST MODE: no real payments are taken. See process_payment() to connect a real provider.
+
+Run:     python wedding_registry.py            (admin + guest page on this computer)
+         python wedding_registry.py --share    (also lets phones on your Wi-Fi open the guest page)
+Admin:   http://127.0.0.1:8766        (only works on the computer running the app)
+Guests:  http://127.0.0.1:8766/registry
+Data is saved next to this file (registry.json and a registry_images folder).
+Stop with Ctrl+C. Needs Python 3.8+ and nothing else.
+
+ONLINE (for example Render's free tier, whose disk is wiped on every restart):
+  set DATABASE_URL to a PostgreSQL connection string and `pip install -r requirements.txt`.
+  Data and product images are then stored in that database instead of on disk.
+  See DEPLOY.md.
+"""
+import base64
+import collections
+import csv
+import datetime
+import hashlib
+import hmac
+import html
+import io
+import ipaddress
+import json
+import os
+import re
+import secrets
+import socket
+import ssl
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+import zipfile
+import webbrowser
+from html.parser import HTMLParser
+from http.cookies import SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+
+
+def _arg(name, default):
+    if name in sys.argv:
+        i = sys.argv.index(name)
+        if i + 1 < len(sys.argv):
+            return sys.argv[i + 1]
+    return default
+
+
+BRAND = "Evermore"
+HOST = "127.0.0.1"
+PORT = int(_arg("--port", os.environ.get("PORT", "8766")))
+# Set WR_PUBLIC_URL (for example https://registry.example.com) when the app is online behind HTTPS.
+PUBLIC_URL = os.environ.get("WR_PUBLIC_URL", "").rstrip("/")
+if not PUBLIC_URL and os.environ.get("RENDER_EXTERNAL_HOSTNAME"):  # set automatically by Render
+    PUBLIC_URL = "https://" + os.environ["RENDER_EXTERNAL_HOSTNAME"]
+BASE_URL = PUBLIC_URL or f"http://{HOST}:{PORT}"
+
+# Tried in order. Shops often let link-preview bots through when they block browsers
+# (and the other way round), so we try a few.
+USER_AGENTS = [
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/124.0.0.0 Safari/537.36",
+    "WhatsApp/2.24.8.78 A",
+    "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)",
+    "Twitterbot/1.0",
+]
+
+BLOCK_WORDS = ("attention required", "just a moment", "access denied", "are you a robot")
+
+class MetaParser(HTMLParser):
+    """Collects <meta> tags and the <title>."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.meta = {}
+        self.title = ""
+        self.ldjson = []
+        self._in_title = False
+        self._in_ld = False
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "meta":
+            key = (a.get("property") or a.get("name") or a.get("itemprop") or "").lower()
+            val = a.get("content")
+            if key and val and key not in self.meta:
+                self.meta[key] = val
+        elif tag == "title":
+            self._in_title = True
+        elif tag == "script" and "ld+json" in (a.get("type") or "").lower():
+            self._in_ld = True
+            self.ldjson.append("")
+
+    def handle_endtag(self, tag):
+        if tag == "title":
+            self._in_title = False
+        elif tag == "script":
+            self._in_ld = False
+
+    def handle_data(self, data):
+        if self._in_title:
+            self.title += data
+        elif self._in_ld and self.ldjson:
+            self.ldjson[-1] += data
+
+
+CURRENCY_SYMBOLS = {"ZAR": "R", "USD": "$", "EUR": "\u20ac", "GBP": "\u00a3"}
+
+
+def _walk(obj):
+    if isinstance(obj, dict):
+        yield obj
+        for v in obj.values():
+            yield from _walk(v)
+    elif isinstance(obj, list):
+        for v in obj:
+            yield from _walk(v)
+
+
+def format_price(amount, currency):
+    try:
+        value = float(str(amount).replace(" ", "").replace(",", "."))
+    except ValueError:
+        return str(amount)
+    text = f"{value:,.0f}" if value == int(value) else f"{value:,.2f}"
+    if currency == "ZAR":
+        text = text.replace(",", " ")
+    symbol = CURRENCY_SYMBOLS.get(currency or "", "")
+    if symbol:
+        return f"{symbol}{text}"
+    return f"{text} {currency}".strip() if currency else text
+
+
+def find_price(parser):
+    """Look in the page's meta tags first, then in its structured product data."""
+    m = parser.meta
+    amount = (
+        m.get("product:price:amount")
+        or m.get("og:price:amount")
+        or m.get("product:sale_price:amount")
+        or m.get("price")
+    )
+    currency = (
+        m.get("product:price:currency")
+        or m.get("og:price:currency")
+        or m.get("pricecurrency")
+    )
+    if amount:
+        return format_price(amount, currency)
+
+    for block in parser.ldjson:
+        try:
+            data = json.loads(block)
+        except ValueError:
+            continue
+        for d in _walk(data):
+            offers = d.get("offers")
+            if offers is None:
+                continue
+            for offer in offers if isinstance(offers, list) else [offers]:
+                if not isinstance(offer, dict):
+                    continue
+                spec = offer.get("priceSpecification")
+                if isinstance(spec, list):
+                    spec = spec[0] if spec else {}
+                if not isinstance(spec, dict):
+                    spec = {}
+                price = offer.get("price") or offer.get("lowPrice") or spec.get("price")
+                if price not in (None, ""):
+                    cur = offer.get("priceCurrency") or spec.get("priceCurrency")
+                    return format_price(price, cur)
+    return None
+
+
+def is_safe_url(url):
+    """http(s) only, and never a private/local address (keeps this tool from probing your network)."""
+    try:
+        p = urllib.parse.urlparse(url)
+        if p.scheme not in ("http", "https") or not p.hostname:
+            return False
+        for info in socket.getaddrinfo(p.hostname, None):
+            ip = ipaddress.ip_address(info[4][0])
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+                return False
+        return True
+    except Exception:
+        return False
+
+
+def _make_ssl_context():
+    """Use the certifi CA bundle if installed (fixes 'unable to get local issuer certificate'),
+    otherwise Python's normal system certificates."""
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
+
+
+SSL_CONTEXT = _make_ssl_context()
+
+
+def fetch(url, ua, accept, referer=None, limit=3_000_000):
+    headers = {
+        "User-Agent": ua,
+        "Accept": accept,
+        "Accept-Language": "en-ZA,en;q=0.9",
+        "Accept-Encoding": "identity",
+    }
+    if referer:
+        headers["Referer"] = referer
+    req = urllib.request.Request(url, headers=headers)
+    with urllib.request.urlopen(req, timeout=15, context=SSL_CONTEXT) as resp:
+        body = resp.read(limit)
+        ctype = resp.headers.get("Content-Type", "")
+        charset = resp.headers.get_content_charset() or "utf-8"
+        return body, ctype, charset, resp.geturl()
+
+
+def get_preview(link):
+    if not is_safe_url(link):
+        return {"error": "That doesn't look like a valid web link."}
+
+    last_problem = "Could not read that page."
+    blocked = False
+    for ua in USER_AGENTS:
+        try:
+            body, _, charset, final_url = fetch(
+                link, ua, "text/html,application/xhtml+xml,*/*;q=0.8"
+            )
+        except urllib.error.HTTPError as e:
+            if e.code in (403, 429, 503):
+                blocked = True
+            last_problem = f"The shop answered with error {e.code}."
+            continue
+        except Exception as e:
+            print(f"[preview] {link} failed with {type(e).__name__}: {e}")
+            last_problem = "Could not reach that page. Check the link and your connection."
+            continue
+
+        parser = MetaParser()
+        parser.feed(body.decode(charset, errors="replace"))
+        title = (
+            parser.meta.get("og:title")
+            or parser.meta.get("twitter:title")
+            or parser.title
+            or ""
+        ).strip()
+
+        if any(w in title.lower() for w in BLOCK_WORDS):
+            blocked = True
+            continue
+
+        image = (
+            parser.meta.get("og:image")
+            or parser.meta.get("og:image:url")
+            or parser.meta.get("twitter:image")
+            or parser.meta.get("twitter:image:src")
+        )
+        if not image:
+            last_problem = "This page did not provide a preview picture."
+            continue
+
+        image = urllib.parse.urljoin(final_url, html.unescape(image.strip()))
+        site = parser.meta.get("og:site_name") or urllib.parse.urlparse(final_url).hostname
+        return {"image": image, "title": title, "site": site, "price": find_price(parser)}
+
+    if blocked:
+        return {"error": "This shop blocked the request, so no product picture is available."}
+    return {"error": last_problem}
+
+
+APP_DIR = Path(__file__).resolve().parent
+DATA_FILE = APP_DIR / "registry.json"
+IMG_DIR = APP_DIR / "registry_images"
+LOCK = threading.Lock()
+RATE_LOCK = threading.Lock()
+RATE = {}
+MAX_IMAGE = 8_000_000
+SHARE = "--share" in sys.argv
+BIND = _arg("--host", "0.0.0.0" if (SHARE or PUBLIC_URL) else HOST)
+
+EXT_BY_TYPE = {
+    "image/jpeg": ".jpg", "image/jpg": ".jpg", "image/png": ".png",
+    "image/webp": ".webp", "image/gif": ".gif", "image/avif": ".avif",
+}
+TYPE_BY_EXT = {v: k for k, v in EXT_BY_TYPE.items() if k != "image/jpg"}
+CURRENCY_ALIASES = {"ZAR": "R", "USD": "$", "EUR": "\u20ac", "GBP": "\u00a3"}
+
+# ---------------------------------------------------------------------------
+# Storage backends
+#   DATABASE_URL set    -> everything (accounts, registries, orders, product images) lives
+#                          in PostgreSQL. Use this online, where the server's disk is wiped
+#                          on restart (for example Render's free tier).
+#   DATABASE_URL empty  -> registry.json and registry_images/ next to this file (local use).
+# ---------------------------------------------------------------------------
+DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
+USE_DB = bool(DATABASE_URL)
+_pg = None  # the psycopg module, imported only when a database is used
+
+
+def _db_run(work):
+    """Run work(connection) on a short-lived connection and commit.
+
+    A fresh connection per operation keeps things simple and avoids stale connections when
+    a serverless database (such as Neon) has gone to sleep. Retries ride out a cold start.
+    """
+    last = None
+    for attempt in range(3):
+        try:
+            with _pg.connect(DATABASE_URL, connect_timeout=20, prepare_threshold=None) as conn:
+                return work(conn)
+        except _pg.OperationalError as e:
+            last = e
+            time.sleep(1.5 * (attempt + 1))
+    raise last
+
+
+def init_storage():
+    """Called once at start-up: load the driver, check the connection, create the tables."""
+    global _pg
+    if not USE_DB:
+        return
+    try:
+        import psycopg
+    except ImportError:
+        raise RuntimeError("DATABASE_URL is set but 'psycopg' is not installed. "
+                           "Run: pip install -r requirements.txt")
+    _pg = psycopg
+
+    def make(conn):
+        conn.execute("CREATE TABLE IF NOT EXISTS kv (key text PRIMARY KEY, value text NOT NULL)")
+        conn.execute("CREATE TABLE IF NOT EXISTS images (name text PRIMARY KEY, data bytea NOT NULL)")
+
+    _db_run(make)
+
+
+def _db_read_data():
+    def work(conn):
+        row = conn.execute("SELECT value FROM kv WHERE key = 'data'").fetchone()
+        return row[0] if row else None
+    return _db_run(work)
+
+
+def _db_write_data(text):
+    def work(conn):
+        conn.execute(
+            "INSERT INTO kv (key, value) VALUES ('data', %s) "
+            "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", (text,))
+    _db_run(work)
+
+
+def image_store(name, body):
+    if USE_DB:
+        def work(conn):
+            conn.execute(
+                "INSERT INTO images (name, data) VALUES (%s, %s) "
+                "ON CONFLICT (name) DO UPDATE SET data = EXCLUDED.data", (name, body))
+        _db_run(work)
+    else:
+        IMG_DIR.mkdir(exist_ok=True)
+        (IMG_DIR / name).write_bytes(body)
+
+
+def image_load(name):
+    """The image's bytes, or None if there is no such image."""
+    if USE_DB:
+        def work(conn):
+            row = conn.execute("SELECT data FROM images WHERE name = %s", (name,)).fetchone()
+            return bytes(row[0]) if row else None
+        return _db_run(work)
+    try:
+        return (IMG_DIR / name).read_bytes()
+    except OSError:
+        return None
+
+
+def image_delete(name):
+    if USE_DB:
+        _db_run(lambda conn: conn.execute("DELETE FROM images WHERE name = %s", (name,)))
+    else:
+        try:
+            (IMG_DIR / name).unlink()
+        except OSError:
+            pass
+
+
+def migrate_to_db():
+    """One-off: copy a local registry.json and registry_images/ into the database."""
+    if not USE_DB:
+        print("Set DATABASE_URL first (see DEPLOY.md), then run this again.")
+        return
+    init_storage()
+    if not DATA_FILE.exists():
+        print(f"Nothing to migrate: {DATA_FILE} does not exist.")
+        return
+    existing = _db_read_data()
+    if existing and existing.strip() not in ("", "{}") and "--force" not in sys.argv:
+        print("The database already contains data, so nothing was copied.")
+        print("Add --force to replace it with your local registry.json.")
+        return
+    text = DATA_FILE.read_text(encoding="utf-8")
+    json.loads(text)  # make sure it is valid before storing it
+    _db_write_data(text)
+    count = 0
+    if IMG_DIR.is_dir():
+        for f in sorted(IMG_DIR.iterdir()):
+            if f.is_file() and f.suffix.lower() in TYPE_BY_EXT:
+                image_store(f.name, f.read_bytes())
+                count += 1
+    print(f"Copied registry.json and {count} image(s) into the database.")
+
+
+# ---------------------------------------------------------------------------
+# TEST MODE PAYMENTS
+# Only these fake card numbers are accepted and nothing about the card is stored
+# except its brand and last 4 digits. To take real payments, replace
+# process_payment() with a call to a payment provider (for example PayFast,
+# Yoco, Peach Payments or Stripe), using their hosted checkout so that card
+# details never touch this server.
+# ---------------------------------------------------------------------------
+TEST_CARDS = {
+    "4242424242424242": ("Visa", None),
+    "5555555555554444": ("Mastercard", None),
+    "4000000000000002": ("Visa", "Your card was declined. (This test card always declines.)"),
+}
+
+
+def process_payment(number, expiry, cvc, cents, currency):
+    number = "".join(ch for ch in str(number) if ch.isdigit())
+    if number not in TEST_CARDS:
+        return {"error": "Test mode only accepts the test cards shown. No real payment is taken."}
+    try:
+        mm, yy = str(expiry).split("/")
+        mm, yy = int(mm), 2000 + int(yy)
+        if not 1 <= mm <= 12:
+            raise ValueError
+    except ValueError:
+        return {"error": "Enter the expiry date as MM/YY."}
+    now = datetime.datetime.now()
+    if (yy, mm) < (now.year, now.month):
+        return {"error": "That card has expired."}
+    cvc = str(cvc)
+    if not (cvc.isdigit() and len(cvc) in (3, 4)):
+        return {"error": "Enter the 3 or 4 digit security code."}
+    brand, decline = TEST_CARDS[number]
+    if decline:
+        return {"error": decline}
+    return {"ok": True, "brand": brand, "last4": number[-4:]}
+
+
+# ---------------------------------------------------------------------------
+# Prices
+# ---------------------------------------------------------------------------
+
+def parse_price(text):
+    """'R1 299' -> (1299.0, 'R'); '$249.50' -> (249.5, '$'); unparsable -> (None, '')."""
+    text = (text or "").strip()
+    if not re.search(r"\d", text):
+        return None, ""
+    cur = re.sub(r"[\d.,\s]+", "", text).strip()
+    cur = CURRENCY_ALIASES.get(cur.upper(), cur)
+    num = re.sub(r"[^\d.,]", "", text)
+    if "," in num and "." in num:
+        dec = "," if num.rfind(",") > num.rfind(".") else "."
+        thou = "." if dec == "," else ","
+        num = num.replace(thou, "").replace(dec, ".")
+    elif "," in num:
+        num = num.replace(",", ".") if re.search(r",\d{2}$", num) else num.replace(",", "")
+    if num.count(".") > 1:
+        head, _, tail = num.rpartition(".")
+        num = head.replace(".", "") + "." + tail
+    try:
+        value = float(num)
+    except ValueError:
+        return None, cur
+    return (value if value > 0 else None), cur
+
+
+def money(cents, cur):
+    value = cents / 100
+    text = f"{value:,.0f}" if cents % 100 == 0 else f"{value:,.2f}"
+    if cur == "R":
+        text = text.replace(",", " ")
+    if not cur:
+        return text
+    return f"{cur}{text}" if len(cur) == 1 else f"{cur} {text}"
+
+
+# ---------------------------------------------------------------------------
+# Storage (one JSON file: accounts, registries and login sessions)
+# ---------------------------------------------------------------------------
+
+def _empty():
+    return {"users": [], "registries": [], "sessions": {}}
+
+
+def load_data():
+    if USE_DB:
+        # Deliberately not wrapped in try/except: if the database is unreachable or the stored
+        # data is damaged we must fail, never carry on with "empty" data and overwrite it.
+        text = _db_read_data()
+        d = json.loads(text) if text else {}
+    else:
+        try:
+            with open(DATA_FILE, encoding="utf-8") as f:
+                d = json.load(f)
+        except (OSError, ValueError):
+            d = {}
+    if not isinstance(d, dict):
+        d = {}
+    if "registries" not in d:  # file made by the single-registry version: keep it as an unclaimed registry
+        old, d = d, _empty()
+        if old.get("items") or old.get("orders"):
+            d["registries"].append({
+                "id": "legacy", "slug": "", "owner": None, "names": "", "date": "", "listed": True,
+                "title": old.get("title") or "Our wedding registry", "message": old.get("message", ""),
+                "items": old.get("items", []), "orders": old.get("orders", []),
+            })
+    d.setdefault("users", [])
+    d.setdefault("sessions", {})
+    for r in d["registries"]:
+        r.setdefault("title", "Our wedding registry")
+        r.setdefault("message", "")
+        r.setdefault("names", "")
+        r.setdefault("date", "")
+        r.setdefault("listed", True)
+        r.setdefault("items", [])
+        r.setdefault("orders", [])
+        for item in r["items"]:
+            if "amount" not in item:
+                item["amount"], item["currency"] = parse_price(item.get("price"))
+    return d
+
+
+def save_data(d):
+    if USE_DB:
+        _db_write_data(json.dumps(d, ensure_ascii=False))
+        return
+    tmp = DATA_FILE.with_suffix(".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(d, f, ensure_ascii=False, indent=2)
+    try:
+        os.chmod(tmp, 0o600)  # accounts live in this file: keep it private to you
+    except OSError:
+        pass
+    os.replace(tmp, DATA_FILE)
+
+
+def _reg(d, rid):
+    return next((r for r in d["registries"] if r["id"] == rid), None)
+
+
+def download_image(url, ref, item_id):
+    if not is_safe_url(url):
+        return None
+    for ua in USER_AGENTS[:2]:
+        try:
+            body, ctype, _, _ = fetch(url, ua, "image/*,*/*;q=0.8", ref, MAX_IMAGE + 1)
+        except Exception:
+            continue
+        ext = EXT_BY_TYPE.get(ctype.split(";")[0].strip().lower())
+        if ext and 0 < len(body) <= MAX_IMAGE:
+            name = item_id + ext
+            image_store(name, body)
+            return name
+    return None
+
+
+def add_item(rid, link):
+    link = link.strip()
+    if not link.lower().startswith(("http://", "https://")):
+        link = "https://" + link
+    with LOCK:
+        r = _reg(load_data(), rid)
+        if r is None:
+            return {"error": "Registry not found."}
+        if any(i["url"] == link for i in r["items"]):
+            return {"error": "That item is already on the registry."}
+    preview = get_preview(link)
+    if "error" in preview:
+        return preview
+    item_id = uuid.uuid4().hex[:10]
+    price = preview.get("price") or ""
+    amount, currency = parse_price(price)
+    item = {
+        "id": item_id,
+        "url": link,
+        "title": preview["title"] or preview["site"] or link,
+        "site": preview["site"] or "",
+        "price": price,
+        "amount": amount,
+        "currency": currency,
+        "image": download_image(preview["image"], link, item_id),
+        "bought": False,
+    }
+    with LOCK:
+        d = load_data()
+        r = _reg(d, rid)
+        if r is None:
+            return {"error": "Registry not found."}
+        r["items"].append(item)
+        save_data(d)
+    return {"ok": True}
+
+
+def preview_only(rid, link):
+    """Looks up a product for the browser extension's popup without saving anything."""
+    link = link.strip()
+    if not link.lower().startswith(("http://", "https://")):
+        link = "https://" + link
+    with LOCK:
+        r = _reg(load_data(), rid)
+        exists = bool(r) and any(i["url"] == link for i in r["items"])
+    p = get_preview(link)
+    if "error" in p:
+        return p
+    image = None
+    if is_safe_url(p["image"]):
+        for ua in USER_AGENTS[:2]:
+            try:
+                body, ctype, _, _ = fetch(p["image"], ua, "image/*,*/*;q=0.8", link, 2_000_001)
+            except Exception:
+                continue
+            mime = ctype.split(";")[0].strip().lower()
+            if mime in EXT_BY_TYPE and 0 < len(body) <= 2_000_000:
+                image = f"data:{mime};base64," + base64.b64encode(body).decode()
+                break
+    return {"title": p["title"], "site": p["site"], "price": p.get("price") or "",
+            "image": image, "exists": exists}
+
+
+def update_item(rid, item_id, fields):
+    with LOCK:
+        d = load_data()
+        r = _reg(d, rid)
+        for item in (r["items"] if r else []):
+            if item["id"] == item_id:
+                if "bought" in fields:
+                    item["bought"] = bool(fields["bought"])
+                    if not item["bought"]:
+                        item.pop("bought_by", None)
+                if "title" in fields and str(fields["title"]).strip():
+                    item["title"] = str(fields["title"]).strip()[:300]
+                if "price" in fields:
+                    item["price"] = str(fields["price"]).strip()[:40]
+                    item["amount"], item["currency"] = parse_price(item["price"])
+                save_data(d)
+                return {"ok": True}
+    return {"error": "Item not found."}
+
+
+def remove_item(rid, item_id):
+    with LOCK:
+        d = load_data()
+        r = _reg(d, rid)
+        if r is None:
+            return {"error": "Registry not found."}
+        for i in r["items"]:
+            if i["id"] == item_id and i.get("image"):
+                image_delete(Path(i["image"]).name)
+        r["items"] = [i for i in r["items"] if i["id"] != item_id]
+        save_data(d)
+    return {"ok": True}
+
+
+def valid_date(text):
+    try:
+        datetime.date.fromisoformat(text)
+        return bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}", text))
+    except ValueError:
+        return False
+
+
+def update_settings(rid, fields):
+    with LOCK:
+        d = load_data()
+        r = _reg(d, rid)
+        if r is None:
+            return {"error": "Registry not found."}
+        if "title" in fields:
+            r["title"] = str(fields["title"]).strip()[:120] or "Our wedding registry"
+        if "message" in fields:
+            r["message"] = str(fields["message"]).strip()[:400]
+        if "date" in fields:
+            text = str(fields["date"]).strip()
+            r["date"] = text if (text == "" or valid_date(text)) else r["date"]
+        if "listed" in fields:
+            r["listed"] = bool(fields["listed"])
+        save_data(d)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Accounts and sessions
+# ---------------------------------------------------------------------------
+PW_ITER = 310_000
+SESSION_DAYS = 30
+
+
+def hash_pw(pw):
+    salt = secrets.token_bytes(16)
+    h = hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, PW_ITER)
+    return f"pbkdf2${PW_ITER}${salt.hex()}${h.hex()}"
+
+
+def check_pw(pw, stored):
+    try:
+        _, it, salt, h = stored.split("$")
+        calc = hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(salt), int(it))
+        return hmac.compare_digest(calc.hex(), h)
+    except Exception:
+        return False
+
+
+DUMMY_HASH = hash_pw("not-a-real-password")  # makes unknown-email logins take as long as real ones
+
+
+def _sid_key(sid):
+    return hashlib.sha256(sid.encode()).hexdigest()
+
+
+def _new_session(d, uid):
+    now = time.time()
+    d["sessions"] = {k: v for k, v in d["sessions"].items() if v["exp"] > now}
+    sid = secrets.token_urlsafe(32)
+    d["sessions"][_sid_key(sid)] = {"uid": uid, "exp": now + SESSION_DAYS * 86400}
+    return sid
+
+
+def _ctx(d, uid):
+    u = next((x for x in d["users"] if x["id"] == uid), None)
+    r = next((x for x in d["registries"] if x.get("owner") == uid), None)
+    if not u or not r:
+        return None
+    return {"uid": uid, "email": u["email"], "rid": r["id"], "slug": r["slug"]}
+
+
+def user_by_session(sid):
+    with LOCK:
+        d = load_data()
+        s = d["sessions"].get(_sid_key(sid))
+        if not s or s["exp"] < time.time():
+            return None
+        return _ctx(d, s["uid"])
+
+
+def user_by_token(token):
+    with LOCK:
+        d = load_data()
+        for u in d["users"]:
+            if u.get("token") and hmac.compare_digest(u["token"], token):
+                return _ctx(d, u["id"])
+    return None
+
+
+def user_token(uid):
+    with LOCK:
+        u = next((x for x in load_data()["users"] if x["id"] == uid), None)
+        return u.get("token", "") if u else ""
+
+
+def make_slug(d, names):
+    base = re.sub(r"[^a-z0-9]+", "-", names.lower()).strip("-")[:40] or "registry"
+    slug = base
+    taken = {r["slug"] for r in d["registries"]}
+    while slug in taken:
+        slug = f"{base}-{secrets.token_hex(2)}"
+    return slug
+
+
+def signup(body, ip):
+    if rate_limited(ip + "|auth", limit=10):
+        return {"error": "Too many attempts. Please wait a minute and try again."}
+    names = str(body.get("names", "")).strip()[:80]
+    email = str(body.get("email", "")).strip().lower()[:120]
+    pw = str(body.get("password", ""))
+    date = str(body.get("date", "")).strip()
+    if not names:
+        return {"error": "Please enter your names, for example Thandi & Sipho."}
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+        return {"error": "Please enter a valid email address."}
+    if len(pw) < 8:
+        return {"error": "Your password needs at least 8 characters."}
+    if len(pw) > 200:
+        return {"error": "That password is too long."}
+    if date and not valid_date(date):
+        return {"error": "Please choose a valid wedding date, or leave it empty."}
+    with LOCK:
+        d = load_data()
+        if any(u["email"] == email for u in d["users"]):
+            return {"error": "An account with that email already exists. Try logging in."}
+        uid = uuid.uuid4().hex
+        d["users"].append({
+            "id": uid, "email": email, "pw": hash_pw(pw), "token": secrets.token_urlsafe(32),
+            "created": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        })
+        legacy = next((r for r in d["registries"] if r.get("owner") is None), None)
+        slug = make_slug(d, names)
+        if legacy:  # the first account adopts a registry from the single-registry version
+            legacy.update(owner=uid, slug=slug, names=names, date=date)
+        else:
+            d["registries"].append({
+                "id": uuid.uuid4().hex, "slug": slug, "owner": uid, "names": names, "date": date,
+                "listed": True, "title": f"{names}\u2019s registry", "message": "",
+                "items": [], "orders": [],
+            })
+        sid = _new_session(d, uid)
+        save_data(d)
+    return {"ok": True, "_sid": sid}
+
+
+def login(body, ip):
+    if rate_limited(ip + "|auth", limit=10):
+        return {"error": "Too many attempts. Please wait a minute and try again."}
+    email = str(body.get("email", "")).strip().lower()[:120]
+    pw = str(body.get("password", ""))[:200]
+    with LOCK:
+        d = load_data()
+        user = next((u for u in d["users"] if u["email"] == email), None)
+        ok = check_pw(pw, user["pw"] if user else DUMMY_HASH)
+        if not (user and ok and _ctx(d, user["id"])):
+            return {"error": "That email and password do not match."}
+        sid = _new_session(d, user["id"])
+        save_data(d)
+    return {"ok": True, "_sid": sid}
+
+
+def logout(sid):
+    with LOCK:
+        d = load_data()
+        if d["sessions"].pop(_sid_key(sid), None) is not None:
+            save_data(d)
+
+
+def reset_password(email):
+    """Command line only:  python wedding_registry.py --reset-password you@example.com"""
+    email = email.strip().lower()
+    with LOCK:
+        d = load_data()
+        user = next((u for u in d["users"] if u["email"] == email), None)
+        if not user:
+            return None
+        temp = secrets.token_urlsafe(9)
+        user["pw"] = hash_pw(temp)
+        for k in [k for k, v in d["sessions"].items() if v["uid"] == user["id"]]:
+            del d["sessions"][k]
+        save_data(d)
+    return temp
+
+
+# ---------------------------------------------------------------------------
+# Views and checkout
+# ---------------------------------------------------------------------------
+
+def lan_ip():
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("10.255.255.255", 1))  # no traffic is sent
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except OSError:
+        return HOST
+
+
+def public_base():
+    return PUBLIC_URL or f"http://{lan_ip() if SHARE else HOST}:{PORT}"
+
+
+def admin_view(ctx):
+    with LOCK:
+        d = load_data()
+    r = _reg(d, ctx["rid"])
+    totals = {}
+    for o in r["orders"]:
+        totals[o["currency"]] = totals.get(o["currency"], 0) + o["total_cents"]
+    return {
+        "title": r["title"], "message": r["message"], "date": r["date"], "listed": r["listed"],
+        "items": r["items"], "orders": r["orders"], "email": ctx["email"],
+        "raised": " + ".join(money(c, cur) for cur, c in totals.items()) or "0",
+        "guest_url": f"{public_base()}/r/{r['slug']}",
+    }
+
+
+def guest_view(slug):
+    with LOCK:
+        d = load_data()
+    r = next((x for x in d["registries"] if x["slug"] == slug and x.get("owner")), None)
+    if r is None:
+        return None
+    items = []
+    for i in r["items"]:
+        items.append({
+            "id": i["id"], "title": i["title"], "site": i.get("site", ""), "url": i["url"],
+            "price": i.get("price", ""), "amount": i.get("amount"), "currency": i.get("currency", ""),
+            "has_image": bool(i.get("image")), "bought": bool(i.get("bought")),
+            "available": (not i.get("bought")) and i.get("amount") is not None,
+        })
+    return {"title": r["title"], "message": r["message"], "date": r["date"], "items": items}
+
+
+def find_registries(q, ip):
+    if rate_limited(ip + "|find", limit=40):
+        return {"error": "Too many searches. Please wait a minute."}
+    words = [w for w in re.split(r"\s+", q.lower().strip()) if w]
+    if not words or sum(len(w) for w in words) < 2:
+        return {"results": []}
+    with LOCK:
+        d = load_data()
+    out = []
+    for r in d["registries"]:
+        if not r.get("owner") or not r.get("listed"):
+            continue
+        hay = f'{r["names"]} {r["title"]} {r["slug"]}'.lower()
+        if all(w in hay for w in words):
+            out.append({"slug": r["slug"], "names": r["names"] or r["title"], "date": r["date"],
+                        "count": len(r["items"])})
+    return {"results": out[:12]}
+
+
+def rate_limited(key, limit=8, window=60):
+    now = time.time()
+    with RATE_LOCK:
+        q = RATE.setdefault(key, collections.deque())
+        while q and now - q[0] > window:
+            q.popleft()
+        if len(q) >= limit:
+            return True
+        q.append(now)
+        return False
+
+
+def checkout(body, ip):
+    if rate_limited(ip + "|pay"):
+        return {"error": "Too many attempts. Please wait a minute and try again."}
+    name = str(body.get("name", "")).strip()[:80]
+    email = str(body.get("email", "")).strip()[:120]
+    message = str(body.get("message", "")).strip()[:300]
+    ids = body.get("ids")
+    card = body.get("card") if isinstance(body.get("card"), dict) else {}
+    if not name:
+        return {"error": "Please enter your name."}
+    if "@" not in email or "." not in email.split("@")[-1] or " " in email:
+        return {"error": "Please enter a valid email address."}
+    if not isinstance(ids, list) or not ids:
+        return {"error": "Your cart is empty."}
+    ids = list(dict.fromkeys(str(i) for i in ids))
+
+    with LOCK:
+        d = load_data()
+        r = next((x for x in d["registries"] if x["slug"] == str(body.get("slug", "")) and x.get("owner")), None)
+        if r is None:
+            return {"error": "This registry could not be found."}
+        by_id = {i["id"]: i for i in r["items"]}
+        chosen = [by_id.get(i) for i in ids]
+        if any(c is None or c.get("bought") or c.get("amount") is None for c in chosen):
+            return {"error": "Sorry, one of these gifts is no longer available.", "code": "unavailable"}
+        currencies = {c.get("currency", "") for c in chosen}
+        if len(currencies) > 1:
+            return {"error": "Please pay for items in different currencies separately."}
+        currency = currencies.pop()
+        cents = sum(int(round(c["amount"] * 100)) for c in chosen)
+
+        payment = process_payment(card.get("number", ""), card.get("expiry", ""),
+                                  card.get("cvc", ""), cents, currency)
+        if "error" in payment:
+            return payment
+
+        order = {
+            "ref": "WR-" + uuid.uuid4().hex[:6].upper(),
+            "time": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+            "guest": name, "email": email, "message": message,
+            "items": [{"id": c["id"], "title": c["title"], "price": c.get("price", "")} for c in chosen],
+            "currency": currency, "total_cents": cents, "total": money(cents, currency),
+            "payment": f'{payment["brand"]} ending {payment["last4"]}',
+            "status": "paid (test)",
+        }
+        for c in chosen:
+            c["bought"] = True
+            c["bought_by"] = name
+        r["orders"].append(order)
+        save_data(d)
+    return {"ok": True, "order": {k: order[k] for k in ("ref", "total", "items", "payment")}}
+
+
+def orders_csv(rid):
+    def safe(v):
+        v = str(v)
+        return "'" + v if v[:1] in ("=", "+", "-", "@") else v
+    with LOCK:
+        r = _reg(load_data(), rid)
+        orders = r["orders"] if r else []
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(["Reference", "Time (UTC)", "Guest", "Email", "Message", "Items", "Total", "Payment", "Status"])
+    for o in orders:
+        w.writerow([safe(x) for x in (
+            o["ref"], o["time"], o["guest"], o["email"], o["message"],
+            "; ".join(i["title"] for i in o["items"]), o["total"], o["payment"], o["status"])])
+    return out.getvalue()
+
+
+# ---------------------------------------------------------------------------
+# Pages
+# ---------------------------------------------------------------------------
+
+BOOKMARKLET_TEMPLATE = r"""javascript:(function(){var o=[],s={};document.querySelectorAll('a[href]').forEach(function(a){var u;try{u=new URL(a.href,location.href)}catch(e){return}var p=u.pathname;if(u.protocol.indexOf('http')!==0)return;var pl=/PLID/.test(p);if(!(pl||p.indexOf('/dp/')>-1||p.indexOf('/product')>-1||p.indexOf('/p/')>-1||p.indexOf('/item')>-1))return;u.hash='';if(pl)u.search='';var k=u.href;if(!s[k]){s[k]=1;o.push(k)}});if(!o.length){alert('No product links found on this page. Scroll down so the products load, then try again.');return}window.open('__ORIGIN__/admin'+String.fromCharCode(35)+'add='+encodeURIComponent(o.join(' ')),'_blank')})()"""
+BOOKMARKLET = BOOKMARKLET_TEMPLATE.replace("__ORIGIN__", BASE_URL)
+
+BASE_CSS = r'''
+:root{--bg:#f5f4f7;--surface:#fff;--text:#25222b;--muted:#6d6877;--line:#e0dce6;--accent:#7b3f6e;--accent-text:#fff;--error:#a63a2b;--ok:#2f7d58}
+@media (prefers-color-scheme:dark){:root{--bg:#19161c;--surface:#231f28;--text:#f1eef5;--muted:#a39dae;--line:#3a3442;--accent:#d59ac6;--accent-text:#1d1220;--error:#f08b7a;--ok:#6fcf9f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;line-height:1.45}
+input,textarea,button,select{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.primary{padding:12px 18px;border:0;border-radius:10px;background:var(--accent);color:var(--accent-text);font-weight:600}
+.primary:disabled{opacity:.55;cursor:not-allowed}
+.ghost{padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:transparent}
+.ghost:hover{border-color:var(--accent)}
+.field{width:100%;padding:11px 13px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+.error{color:var(--error)}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:14px;overflow:hidden;display:flex;flex-direction:column}
+.card.gifted .pic,.card.gifted .body > :not(.actions){opacity:.5}
+.pic{aspect-ratio:1/1;background:#fff;display:flex;align-items:center;justify-content:center;color:#888;font-size:.9rem}
+.pic img{width:100%;height:100%;object-fit:contain}
+.body{padding:12px 14px;display:flex;flex-direction:column;gap:4px;flex:1}
+.name{font-weight:600;line-height:1.3;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.site{font-size:.8rem;color:var(--muted)}
+.price{font-size:1.15rem;font-weight:700;color:var(--accent)}
+.badge{font-size:.8rem;font-weight:600;color:var(--accent)}
+.actions{display:flex;gap:6px;margin-top:auto;padding-top:10px;flex-wrap:wrap}
+.actions button{padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:transparent;font-size:.82rem}
+.actions button:hover{border-color:var(--accent)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:16px}
+dialog{border:0;border-radius:16px;padding:0;width:calc(100% - 24px);max-width:480px;background:var(--surface);color:var(--text);max-height:calc(100vh - 32px)}
+dialog::backdrop{background:rgba(0,0,0,.5)}
+.dlg{padding:22px}
+.dlg h2{margin:0 0 14px;font-size:1.2rem}
+label{display:block;font-size:.85rem;color:var(--muted);margin:12px 0 4px}
+.row{display:flex;gap:10px}
+.row > *{flex:1;min-width:0}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+'''
+
+ADMIN_PAGE = r'''<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="wedding-registry" content="admin">
+<title>Registry admin</title>
+<style>
+/*BASE*/
+body{padding:24px 16px 64px}
+main{max-width:1000px;margin:0 auto}
+.top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:24px}
+.top b{font-size:.95rem}
+.share{display:flex;align-items:center;gap:8px;font-size:.85rem;color:var(--muted);min-width:0}
+.share input{min-width:0;width:260px;max-width:100%;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);font-size:.85rem}
+header{text-align:center;margin-bottom:24px}
+#title{width:100%;text-align:center;font-family:Georgia,"Times New Roman",serif;font-size:2.1rem;font-weight:400;border:0;border-bottom:1px solid transparent;background:transparent;padding:6px}
+#message{width:100%;max-width:560px;text-align:center;resize:none;border:0;border-bottom:1px solid transparent;background:transparent;color:var(--muted);padding:6px}
+#title:hover,#title:focus,#message:hover,#message:focus{border-bottom-color:var(--line)}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:24px}
+.stat{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:14px 16px}
+.stat b{display:block;font-size:1.4rem}
+.stat span{font-size:.85rem;color:var(--muted)}
+.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:20px}
+.tab{padding:10px 16px;border:0;border-bottom:2px solid transparent;background:transparent;font-weight:600;color:var(--muted)}
+.tab[aria-selected=true]{color:var(--text);border-bottom-color:var(--accent)}
+#add{display:flex;gap:8px;max-width:620px;margin:0 auto}
+#status{max-width:620px;margin:10px auto 18px;min-height:1.4em;color:var(--muted);font-size:.95rem;text-align:center}
+.warn{font-size:.8rem;color:var(--error)}
+.order{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin-bottom:12px}
+.order .head{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;font-weight:600}
+.order .meta{font-size:.85rem;color:var(--muted);margin-top:2px}
+.order ul{margin:10px 0 0;padding-left:18px}
+.order .msg{margin-top:10px;padding:10px 12px;border-left:3px solid var(--accent);background:var(--bg);border-radius:0 8px 8px 0}
+.empty{text-align:center;color:var(--muted);padding:40px 0}
+.shopbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;max-width:760px;margin:0 auto 20px;font-size:.9rem;color:var(--muted)}
+.shopbar .field{flex:1;min-width:180px;width:auto;padding:8px 12px}
+.chip{padding:7px 12px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--text);text-decoration:none;font-weight:600}
+.chip:hover{border-color:var(--accent)}
+.drophint{max-width:620px;margin:0 auto 18px;border:2px dashed var(--line);border-radius:14px;padding:14px 16px;text-align:center;color:var(--muted);font-size:.9rem}
+.drophint b{color:var(--text)}
+#overlay{position:fixed;inset:0;z-index:50;background:rgba(123,63,110,.28);display:flex;align-items:center;justify-content:center;pointer-events:none}
+#overlay[hidden]{display:none}
+#overlay div{background:var(--surface);border:2px dashed var(--accent);border-radius:18px;padding:28px 36px;font-size:1.3rem;font-weight:700;color:var(--accent)}
+.bulk-row{display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line);font-size:.9rem;margin:0;color:var(--text)}
+.bulk-row .n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bulk-row .st{font-size:.8rem;color:var(--muted);max-width:45%;text-align:right}
+.bulk-row .st.err{color:var(--error)}
+.bulk-row .st.ok{color:var(--ok)}
+#bulk-list{max-height:260px;overflow:auto;margin:10px 0}
+details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:.9rem}
+.bm{display:inline-block;padding:8px 14px;border-radius:10px;background:var(--accent);color:var(--accent-text);text-decoration:none;font-weight:600;cursor:grab}
+@media (max-width:520px){.stats{grid-template-columns:1fr}}
+</style></head>
+<body><main>
+<div class="top">
+<a class="brandlink" href="/"><b>__BRAND__ <span>Registry admin</span></b></a>
+<div class="share"><span>Guest link</span><input id="glink" readonly aria-label="Guest link"><button class="ghost" id="copy" type="button">Copy</button></div>
+<div class="acct"><span id="who"></span><button class="ghost" id="logout" type="button">Log out</button></div>
+</div>
+<header>
+<input id="title" aria-label="Registry title" maxlength="120">
+<textarea id="message" aria-label="Message to guests" rows="2" maxlength="400" placeholder="Add a short message for your guests"></textarea>
+<div class="meta-row"><label class="datef">Wedding date <input type="date" id="wdate"></label><label class="tog"><input type="checkbox" id="listed"> Let guests find me by searching</label></div>
+</header>
+<div class="stats">
+<div class="stat"><b id="s-items">0</b><span>Items on registry</span></div>
+<div class="stat"><b id="s-gifted">0</b><span>Gifted</span></div>
+<div class="stat"><b id="s-raised">0</b><span>Paid so far (test payments)</span></div>
+</div>
+<div class="tabs" role="tablist">
+<button class="tab" role="tab" id="tab-items" aria-selected="true">Items</button>
+<button class="tab" role="tab" id="tab-orders" aria-selected="false">Orders</button>
+</div>
+<section id="panel-items">
+<div class="shopbar">
+<span>Browse a shop</span>
+<a class="chip" href="https://www.takealot.com" target="_blank" rel="noopener">Takealot</a>
+<input class="field" id="shop-url" placeholder="Any shop website, e.g. amazon.co.za" aria-label="Shop website">
+<button class="ghost" id="shop-open" type="button">Open</button>
+<button class="ghost" id="ext-open" type="button">Get the browser extension</button>
+</div>
+<form id="add">
+<input class="field" id="url" type="url" inputmode="url" placeholder="Paste a product link" required>
+<button class="primary" id="go" type="submit">Add item</button>
+<button class="ghost" id="open-bulk" type="button">Add many</button>
+</form>
+<div id="status" role="status"></div>
+<div class="drophint"><b>Add products without pasting links.</b><br>Easiest: install the browser extension (button above) for an Add button on every shop page. Or drag a product from your shop window and drop it anywhere on this page, or copy part of the shop page (<b>Ctrl+A</b>, then <b>Ctrl+C</b>) and press <b>Ctrl+V</b> here.</div>
+<div class="grid" id="grid"></div>
+<div class="empty" id="empty" hidden>Your registry is empty. Paste a product link above to add the first item.</div>
+</section>
+<section id="panel-orders" hidden>
+<div style="text-align:right;margin-bottom:12px"><a class="ghost" id="csv" href="/orders.csv" download style="text-decoration:none;display:inline-block">Download orders (CSV)</a></div>
+<div id="orders"></div>
+<div class="empty" id="no-orders" hidden>No orders yet. Gifts paid for on the guest page show up here.</div>
+</section>
+</main>
+<dialog id="ext" style="max-width:560px"><div class="dlg">
+<h2>Browser extension</h2>
+<p id="ext-state" style="margin:0 0 12px;font-weight:600"></p>
+<p style="font-size:.92rem;color:var(--muted)">On a product page, click the extension's icon (pin it from the puzzle-piece menu) and a small window shows the product and asks <b>Add to registry?</b> You also get an <b>Add to registry</b> button on every shop page, and a <b>+ Registry</b> button over products when you hover them.</p>
+<ol style="line-height:1.75;padding-left:20px;font-size:.95rem">
+<li><a href="/extension.zip" download>Download the extension</a> and unzip it. Keep the folder; do not delete it.</li>
+<li>In Chrome open <b>chrome://extensions</b> (Edge: <b>edge://extensions</b>).</li>
+<li>Turn on <b>Developer mode</b> (top right).</li>
+<li>Press <b>Load unpacked</b> and choose the unzipped folder.</li>
+<li>Refresh this page. This box then confirms it is working. (Updating an older copy? Press the reload arrow on the extension's card instead.)</li>
+</ol>
+<p style="font-size:.82rem;color:var(--muted)">It only sends a link to your registry when you click an Add button. This copy is linked to your account, so do not share it with anyone.</p>
+<button class="primary" id="ext-close" type="button" style="width:100%">Close</button>
+</div></dialog>
+<div id="overlay" hidden><div>Drop to add to your registry</div></div>
+<dialog id="bulk" style="max-width:640px"><div class="dlg">
+<h2>Add many items</h2>
+<label for="bulk-text">Paste product links, one per line. You can also paste a whole copied shop page (Ctrl+V) and the product links are picked out for you.</label>
+<textarea class="field" id="bulk-text" rows="4" placeholder="https://www.takealot.com/..."></textarea>
+<div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;gap:8px;flex-wrap:wrap"><span id="bulk-count" style="color:var(--muted);font-size:.9rem"></span><span><button class="ghost" type="button" id="bulk-all">Select all</button> <button class="ghost" type="button" id="bulk-none">Select none</button></span></div>
+<div id="bulk-list"></div>
+<div id="bulk-msg" role="status" style="min-height:1.3em;font-size:.9rem;color:var(--muted)"></div>
+<details style="margin:14px 0"><summary>Bookmark for any browser</summary>
+<div style="font-size:.88rem;color:var(--muted)">
+<p style="margin:8px 0">The browser extension already does this job. A bookmark is for browsers where you cannot install it.</p>
+<div id="bm-auto-box" hidden style="margin:10px 0"><button class="primary" type="button" id="bm-auto">Add the bookmark for me</button> <span id="bm-state"></span></div>
+<ol style="line-height:1.75;padding-left:20px;margin:10px 0">
+<li>Press <button class="ghost" type="button" id="bm-copy" style="padding:3px 10px;font-size:.82rem">Copy bookmark code</button></li>
+<li>On any page press <b id="bm-key">Ctrl + D</b>. Name it <b>Add to registry</b>, choose the Bookmarks bar, and save.</li>
+<li>Right-click that bookmark, choose <b>Edit</b>, replace its address with the copied code, and save.</li>
+<li>Or try dragging this to your bookmarks bar: <a class="bm" id="bm" href="#">Add to registry</a></li>
+</ol>
+<p style="margin:8px 0">To use it: open a shop category page, scroll so the products load, and click the bookmark.</p>
+</div></details>
+<div class="row"><button class="ghost" type="button" id="bulk-close">Close</button><button class="primary" type="button" id="bulk-go">Add items</button></div>
+</div></dialog>
+<dialog id="edit"><form class="dlg" id="edit-form" method="dialog">
+<h2>Edit item</h2>
+<label for="e-name">Name</label><input class="field" id="e-name" maxlength="300" required>
+<label for="e-price">Price</label><input class="field" id="e-price" maxlength="40" placeholder="R1 299">
+<div style="font-size:.8rem;color:var(--muted);margin-top:6px">Include the currency, for example R1 299 or $49.99. Guests can only buy items that have a price.</div>
+<div class="row" style="margin-top:18px"><button class="ghost" type="button" id="e-cancel">Cancel</button><button class="primary" type="submit">Save</button></div>
+</form></dialog>
+<script>
+const $=id=>document.getElementById(id);
+const HDR={'X-Registry':'1','Content-Type':'application/json'};
+let state={title:'',message:'',items:[],orders:[]};
+let editing=null;
+
+async function api(path,body){
+  const r=await fetch(path,{method:'POST',headers:HDR,body:JSON.stringify(body||{})});
+  return r.json();
+}
+function setStatus(m,e){$('status').textContent=m||'';$('status').className=e?'error':''}
+function el(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n}
+async function load(){const r=await fetch('/api/admin');if(r.status===401){location.href='/login';return}state=await r.json();render()}
+
+function render(){
+  if(document.activeElement!==$('title'))$('title').value=state.title;
+  if(document.activeElement!==$('message'))$('message').value=state.message;
+  $('glink').value=state.guest_url;$('listed').checked=!!state.listed;$('who').textContent=state.email||'';if(document.activeElement!==$('wdate'))$('wdate').value=state.date||'';var pv=document.getElementById('preview');if(pv)pv.href=state.guest_url;
+  const total=state.items.length,gifted=state.items.filter(i=>i.bought).length;
+  $('s-items').textContent=total;$('s-gifted').textContent=gifted;$('s-raised').textContent=state.raised;
+  $('empty').hidden=total>0;
+  const grid=$('grid');grid.textContent='';
+  for(const it of state.items){
+    const card=el('article','card'+(it.bought?' gifted':''));
+    const pic=el('div','pic');
+    if(it.image){const img=el('img');img.alt='';img.loading='lazy';img.src='/img/'+it.id;pic.appendChild(img)}else pic.textContent='No picture';
+    const body=el('div','body');
+    const name=el('a','name',it.title);name.href=it.url;name.target='_blank';name.rel='noopener';name.style.color='inherit';
+    body.appendChild(name);
+    if(it.site)body.appendChild(el('div','site',it.site));
+    if(it.price)body.appendChild(el('div','price',it.price));
+    if(it.amount==null&&!it.bought)body.appendChild(el('div','warn','Add a price so guests can buy this'));
+    if(it.bought)body.appendChild(el('div','badge',it.bought_by?'Gifted by '+it.bought_by:'Gifted'));
+    const actions=el('div','actions');
+    const b1=el('button','',it.bought?'Mark as available':'Mark as gifted');
+    b1.onclick=async()=>{await api('/api/update',{id:it.id,bought:!it.bought});load()};
+    const b2=el('button','','Edit');
+    b2.onclick=()=>{editing=it;$('e-name').value=it.title;$('e-price').value=it.price||'';$('edit').showModal()};
+    const b3=el('button','','Remove');
+    b3.onclick=async()=>{if(!confirm('Remove "'+it.title+'" from the registry?'))return;await api('/api/remove',{id:it.id});load()};
+    actions.append(b1,b2,b3);body.appendChild(actions);card.append(pic,body);grid.appendChild(card);
+  }
+  const box=$('orders');box.textContent='';
+  $('no-orders').hidden=state.orders.length>0;
+  $('csv').hidden=state.orders.length===0;
+  for(const o of [...state.orders].reverse()){
+    const c=el('div','order');
+    const head=el('div','head');
+    head.append(el('span','',o.guest+' \u2014 '+o.total),el('span','',o.ref));
+    c.appendChild(head);
+    c.appendChild(el('div','meta',new Date(o.time).toLocaleString()+' \u00b7 '+o.email+' \u00b7 '+o.payment+' \u00b7 '+o.status));
+    const ul=el('ul');for(const i of o.items)ul.appendChild(el('li','',i.title+(i.price?' ('+i.price+')':'')));
+    c.appendChild(ul);
+    if(o.message)c.appendChild(el('div','msg',o.message));
+    box.appendChild(c);
+  }
+}
+
+function showTab(name){
+  for(const t of ['items','orders']){
+    $('tab-'+t).setAttribute('aria-selected',t===name);
+    $('panel-'+t).hidden=t!==name;
+  }
+}
+$('tab-items').onclick=()=>showTab('items');
+$('tab-orders').onclick=()=>showTab('orders');
+
+$('add').addEventListener('submit',async ev=>{
+  ev.preventDefault();
+  let link=$('url').value.trim();
+  if(!/^https?:\/\//i.test(link))link='https://'+link;
+  $('go').disabled=true;setStatus('Adding item\u2026');
+  try{
+    const d=await api('/api/add',{url:link});
+    if(d.error)throw new Error(d.error);
+    $('url').value='';setStatus('');await load();
+  }catch(err){setStatus(err.message||'Something went wrong.',true)}
+  finally{$('go').disabled=false}
+});
+
+$('edit-form').addEventListener('submit',async()=>{
+  await api('/api/update',{id:editing.id,title:$('e-name').value,price:$('e-price').value});load();
+});
+$('e-cancel').onclick=()=>$('edit').close();
+
+async function saveSettings(){await api('/api/settings',{title:$('title').value,message:$('message').value})}
+$('title').addEventListener('change',saveSettings);
+$('message').addEventListener('change',saveSettings);
+$('copy').onclick=async()=>{
+  try{await navigator.clipboard.writeText($('glink').value)}catch(e){$('glink').select();document.execCommand('copy')}
+  $('copy').textContent='Copied';setTimeout(()=>$('copy').textContent='Copy',1500);
+};
+
+/* ---------- bulk add ---------- */
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const bulk={links:[],off:new Set(),rows:{},status:{},running:false,cancel:false};
+const BM=__BM__;
+$('bm').href=BM;
+$('bm').onclick=e=>{e.preventDefault();$('bulk-msg').textContent='Drag this button to your bookmarks bar instead of clicking it.'};
+
+function prettyName(u){
+  try{
+    const x=new URL(u);
+    const host=x.hostname.replace(/^www\./,'');
+    const seg=x.pathname.split('/').filter(Boolean).find(s=>!/^PLID\d+$/i.test(s)&&!/^\d+$/.test(s));
+    if(!seg)return host;
+    const t=decodeURIComponent(seg).replace(/[-_+]+/g,' ').trim();
+    return t.charAt(0).toUpperCase()+t.slice(1)+' \u00b7 '+host;
+  }catch(e){return u}
+}
+function parseLinks(text){
+  const seen=new Set(),out=[];
+  for(let w of text.split(/\s+/)){
+    if(!w)continue;
+    if(!/^https?:\/\//i.test(w)){if(!w.includes('.')||/[,;]/.test(w))continue;w='https://'+w}
+    try{const u=new URL(w);if(!u.hostname.includes('.'))continue;w=u.href}catch(e){continue}
+    if(!seen.has(w)){seen.add(w);out.push(w)}
+  }
+  return out;
+}
+function setRowStatus(u,kind,text){
+  bulk.status[u]={kind,text};
+  const s=bulk.rows[u];if(s){s.textContent=text;s.className='st '+kind}
+}
+function updateBulkCount(){
+  const n=bulk.links.filter(u=>!bulk.off.has(u)).length;
+  $('bulk-count').textContent=bulk.links.length?(n+' of '+bulk.links.length+' selected'):'';
+  $('bulk-go').disabled=bulk.running||n===0||n>100;
+  $('bulk-go').textContent=bulk.running?'Adding\u2026':(n?'Add '+n+(n===1?' item':' items'):'Add items');
+  if(n>100)$('bulk-msg').textContent='Please add up to 100 items at a time.';
+}
+function renderBulk(){
+  bulk.links=parseLinks($('bulk-text').value);
+  const list=$('bulk-list');list.textContent='';bulk.rows={};
+  for(const u of bulk.links){
+    const row=el('label','bulk-row');
+    const cb=document.createElement('input');cb.type='checkbox';cb.checked=!bulk.off.has(u);cb.disabled=bulk.running;
+    cb.onchange=()=>{cb.checked?bulk.off.delete(u):bulk.off.add(u);updateBulkCount()};
+    const n=el('span','n',prettyName(u));n.title=u;
+    const st=el('span','st','');bulk.rows[u]=st;
+    row.append(cb,n,st);list.appendChild(row);
+    const prev=bulk.status[u];if(prev)setRowStatus(u,prev.kind,prev.text);
+  }
+  updateBulkCount();
+}
+function openBulk(text){
+  $('bulk-text').value=text||'';bulk.off=new Set();bulk.status={};bulk.cancel=false;
+  $('bulk-msg').textContent='';renderBulk();$('bulk').showModal();
+}
+async function runBulk(){
+  const todo=bulk.links.filter(u=>!bulk.off.has(u));
+  if(!todo.length)return;
+  bulk.running=true;bulk.cancel=false;$('bulk-text').disabled=true;$('bulk-msg').textContent='';
+  for(const cb of $('bulk-list').querySelectorAll('input'))cb.disabled=true;
+  updateBulkCount();
+  let added=0;const failed=[];
+  for(let i=0;i<todo.length&&!bulk.cancel;i++){
+    const u=todo[i];
+    setRowStatus(u,'','Adding\u2026');
+    $('bulk-msg').textContent='Adding '+(i+1)+' of '+todo.length+'\u2026';
+    let d;try{d=await api('/api/add',{url:u})}catch(e){d={error:'Could not reach the app.'}}
+    if(d.error){setRowStatus(u,'err',d.error);failed.push(u)}else{setRowStatus(u,'ok','Added \u2713');added++}
+    await sleep(300);
+  }
+  bulk.running=false;$('bulk-text').disabled=false;
+  await load();
+  $('bulk-msg').textContent=(bulk.cancel?'Stopped. ':'')+'Added '+added+(added===1?' item':' items')+(failed.length?'. '+failed.length+' could not be added and are still listed so you can try again.':'.');
+  bulk.off=new Set();
+  $('bulk-text').value=failed.join('\n');
+  renderBulk();
+}
+$('open-bulk').onclick=()=>openBulk('');
+$('bulk-text').addEventListener('input',()=>{bulk.status={};renderBulk()});
+$('bulk-all').onclick=()=>{bulk.off=new Set();for(const cb of $('bulk-list').querySelectorAll('input'))cb.checked=true;updateBulkCount()};
+$('bulk-none').onclick=()=>{bulk.off=new Set(bulk.links);for(const cb of $('bulk-list').querySelectorAll('input'))cb.checked=false;updateBulkCount()};
+$('bulk-go').onclick=runBulk;
+$('bulk-close').onclick=()=>$('bulk').close();
+$('bulk').addEventListener('close',()=>{bulk.cancel=true});
+
+/* ---------- drag, drop and paste ---------- */
+function normalizeLink(h){
+  try{
+    const u=new URL(h);
+    if(!/^https?:$/.test(u.protocol))return null;
+    if(/\.(jpe?g|png|gif|webp|avif|svg)$/i.test(u.pathname))return null;
+    u.hash='';if(/PLID\d+/i.test(u.pathname))u.search='';
+    return u.href;
+  }catch(e){return null}
+}
+function isProductLink(h){
+  try{const p=new URL(h).pathname;return /PLID\d+/i.test(p)||/\/(dp|product|products|p|item|items)\//i.test(p)}catch(e){return false}
+}
+function linksFrom(html,plain,uriList){
+  const all=[];
+  if(html){try{new DOMParser().parseFromString(html,'text/html').querySelectorAll('a[href]').forEach(a=>all.push(a.getAttribute('href')))}catch(e){}}
+  for(const l of (uriList||'').split(/\r?\n/))if(l&&!l.startsWith('#'))all.push(l);
+  for(const w of (plain||'').split(/\s+/))if(/^https?:\/\//i.test(w))all.push(w);
+  const seen=new Set(),out=[];
+  for(const h of all){const n=normalizeLink(h);if(n&&!seen.has(n)){seen.add(n);out.push(n)}}
+  const prod=out.filter(isProductLink);
+  return prod.length?prod:out;
+}
+function addToBulk(links){
+  if($('bulk').open&&bulk.running)return;
+  if($('bulk').open){
+    const have=new Set(bulk.links);
+    const extra=links.filter(l=>!have.has(l));
+    $('bulk-text').value=($('bulk-text').value.trim()+'\n'+extra.join('\n')).trim();
+    bulk.status={};renderBulk();
+  }else openBulk(links.join('\n'));
+  $('bulk-msg').textContent='Found '+links.length+(links.length===1?' link':' links')+'. Untick any you do not want, then press Add.';
+}
+
+const dropQ=[];let dropBusy=false;
+async function pumpDrops(){
+  if(dropBusy)return;
+  dropBusy=true;let added=0;const errors=[];
+  while(dropQ.length){
+    const u=dropQ.shift();
+    setStatus('Adding '+prettyName(u)+(dropQ.length?' ('+dropQ.length+' more waiting)':'')+'\u2026');
+    let d;try{d=await api('/api/add',{url:u})}catch(e){d={error:'Could not reach the app.'}}
+    if(d.error)errors.push(prettyName(u)+': '+d.error);else{added++;await load()}
+  }
+  dropBusy=false;
+  setStatus((added?'Added '+added+(added===1?' item.':' items.'):'')+(errors.length?(added?' ':'')+errors.join(' '):''),errors.length>0);
+}
+
+let dragDepth=0;
+const linkDrag=e=>{const t=e.dataTransfer&&e.dataTransfer.types;return !!t&&['text/uri-list','text/html','text/plain'].some(x=>Array.from(t).includes(x))};
+const inField=e=>e.target&&(e.target.tagName==='INPUT'||e.target.tagName==='TEXTAREA');
+window.addEventListener('dragenter',e=>{if(!linkDrag(e)||inField(e))return;dragDepth++;$('overlay').hidden=false});
+window.addEventListener('dragleave',e=>{if(!linkDrag(e))return;dragDepth=Math.max(0,dragDepth-1);if(!dragDepth)$('overlay').hidden=true});
+window.addEventListener('dragover',e=>{if(linkDrag(e)&&!inField(e))e.preventDefault()});
+window.addEventListener('drop',e=>{
+  dragDepth=0;$('overlay').hidden=true;
+  if(!linkDrag(e)||inField(e))return;
+  e.preventDefault();
+  const dt=e.dataTransfer;
+  const links=linksFrom(dt.getData('text/html'),dt.getData('text/plain'),dt.getData('text/uri-list'));
+  if(!links.length){
+    if(Array.from(dt.types).some(x=>x==='text/uri-list'||x==='text/html')){showTab('items');setStatus('No product link found in what you dropped. Try dragging the product picture or its title.',true)}
+    return;
+  }
+  if($('bulk').open||links.length>1){addToBulk(links);return}
+  showTab('items');dropQ.push(links[0]);pumpDrops();
+});
+document.addEventListener('paste',e=>{
+  if(e.target&&(e.target.tagName==='INPUT'||e.target.tagName==='TEXTAREA')&&e.target.id!=='bulk-text')return;
+  const cd=e.clipboardData;if(!cd)return;
+  const links=linksFrom(cd.getData('text/html'),cd.getData('text/plain'),'');
+  if(!links.length)return;
+  e.preventDefault();addToBulk(links);
+});
+$('bm-copy').onclick=async()=>{
+  try{await navigator.clipboard.writeText(BM);$('bm-copy').textContent='Copied'}catch(e){$('bm-copy').textContent='Copy failed'}
+  setTimeout(()=>$('bm-copy').textContent='Copy bookmark code',1800);
+};
+
+/* ---------- shop bar and extension ---------- */
+function openShop(){
+  let v=$('shop-url').value.trim();if(!v)return;
+  if(!/^https?:\/\//i.test(v))v='https://'+v;
+  try{const u=new URL(v);if(!u.hostname.includes('.'))throw 0;window.open(u.href,'_blank','noopener')}
+  catch(e){setStatus('That does not look like a website address.',true)}
+}
+$('shop-open').onclick=openShop;
+$('shop-url').addEventListener('keydown',e=>{if(e.key==='Enter')openShop()});
+const extInstalled=()=>document.documentElement.dataset.wrExtension==='1';
+function refreshExt(){
+  const ok=extInstalled();
+  $('bm-auto-box').hidden=!ok;
+  $('ext-open').textContent=ok?'Browser extension \u2713':'Get the browser extension';
+  $('ext-state').textContent=ok?'The extension is installed and working on this computer.':'The extension is not detected yet.';
+  $('ext-state').style.color=ok?'var(--ok)':'var(--muted)';
+}
+$('ext-open').onclick=()=>{refreshExt();$('ext').showModal()};
+$('bm-key').textContent=/Mac|iPhone|iPad/i.test(navigator.platform||navigator.userAgent)?'\u2318 + D':'Ctrl + D';
+$('bm-auto').onclick=()=>{
+  $('bm-state').textContent='Adding\u2026';
+  window.postMessage({wrRequest:'bookmark'},location.origin);
+  setTimeout(()=>{if($('bm-state').textContent==='Adding\u2026')$('bm-state').textContent='No answer. Reload the extension on chrome://extensions and refresh this page.'},4000);
+};
+window.addEventListener('message',e=>{
+  if(e.source!==window||!e.data||e.data.wrResponse!=='bookmark')return;
+  const r=e.data.result||{};
+  $('bm-state').textContent=r.error?'Could not add it: '+r.error+' Use the steps below instead.':(r.existed?'The bookmark is already in your bookmarks bar.':'Added to your bookmarks bar \u2713');
+});
+$('ext-close').onclick=()=>$('ext').close();
+setTimeout(refreshExt,1200);setTimeout(refreshExt,3500);
+if(location.hash.startsWith('#add=')){
+  let t='';try{t=decodeURIComponent(location.hash.slice(5))}catch(e){}
+  history.replaceState(null,'',location.pathname+location.search);
+  if(t)openBulk(t);
+}
+load();
+</script></body></html>
+'''
+
+GUEST_PAGE = r'''<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="wedding-registry" content="guest">
+<title>Wedding registry</title>
+__FAV__
+<style>
+/*BASE*/
+</style></head>
+<body>
+<header class="top"><div class="wrap">
+<a class="mark" href="/"><i></i>__BRAND__</a>
+<button class="cartbtn" id="cartbtn" type="button" aria-label="Open your cart">
+<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 7h12l-1 13H7L6 7z"/><path d="M9 7a3 3 0 016 0"/></svg>
+<span>Cart</span><b id="ccount" hidden>0</b></button>
+</div></header>
+
+<main class="wrap">
+<section class="hero">
+<div class="when" id="when"></div>
+<h1 id="title">Wedding registry</h1>
+<p id="message"></p>
+<div class="prog" id="progress" hidden><div class="track"><i id="fill"></i></div><small id="ptext"></small></div>
+</section>
+
+<div class="toolbar" id="toolbar" hidden>
+<div class="tl">
+<div class="chips" id="chips" role="group" aria-label="Show gifts">
+<button class="pill" type="button" data-f="open" aria-pressed="true">Available<small id="c-open"></small></button>
+<button class="pill" type="button" data-f="all" aria-pressed="false">All<small id="c-all"></small></button>
+<button class="pill" type="button" data-f="gone" aria-pressed="false">Chosen<small id="c-gone"></small></button>
+</div>
+<div class="search"><svg viewBox="0 0 24 24" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg><input id="q" type="search" placeholder="Search gifts" aria-label="Search gifts" autocomplete="off"></div>
+</div>
+<div class="tr">
+<select id="sort" aria-label="Sort gifts"><option value="default">Our picks</option><option value="low">Price: low to high</option><option value="high">Price: high to low</option></select>
+<div class="views" role="group" aria-label="Layout">
+<button type="button" data-v="grid" aria-label="Grid view" aria-pressed="true"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="4" y="4" width="6.5" height="6.5" rx="1"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1"/></svg></button>
+<button type="button" data-v="list" aria-label="List view" aria-pressed="false"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+</div>
+</div>
+</div>
+
+<div class="grid" id="grid" aria-live="polite"></div>
+<div class="empty" id="empty" hidden></div>
+</main>
+
+<footer class="foot">A registry made with __BRAND__ &middot; <a href="/signup">Create yours</a></footer>
+
+<button class="cartbar" id="cartbar" type="button" hidden></button>
+
+<dialog id="qv" aria-label="Gift details"><div class="qv">
+<button class="close" id="qv-x" aria-label="Close">&times;</button>
+<div class="qv-body" id="qv-body"></div>
+</div></dialog>
+
+<dialog id="dlg" aria-labelledby="dtitle"><div class="dlg">
+<button class="close" id="x" aria-label="Close">&times;</button>
+<ol class="steps2" id="steps" aria-label="Checkout progress"><li>Cart</li><li>Details</li><li>Payment</li></ol>
+
+<div id="v-cart">
+<h2 id="dtitle">Your gifts</h2>
+<div id="lines"></div>
+<div class="total"><span>Total</span><span id="ctotal"></span></div>
+<div class="error" id="cwarn" hidden>These gifts are in different currencies. Please pay for them separately.</div>
+<button class="primary wide" id="tocheckout" type="button">Continue to checkout</button>
+</div>
+
+<form id="v-pay" hidden autocomplete="off" novalidate>
+<div id="p-details">
+<h2>Your details</h2>
+<p class="sub">So the couple knows who your gift is from.</p>
+<label for="g-name">Your name</label><input class="field" id="g-name" maxlength="80" autocomplete="name">
+<label for="g-email">Email</label><input class="field" id="g-email" type="email" maxlength="120" autocomplete="email">
+<label for="g-msg">Message to the couple <span class="opt">(optional)</span></label><textarea class="field" id="g-msg" rows="3" maxlength="300" placeholder="Wishing you a lifetime of happiness&hellip;"></textarea>
+<div class="error" id="derr" role="alert"></div>
+<div class="row act"><button class="ghost" type="button" id="back">Back</button><button class="primary" type="submit" id="pnext">Continue</button></div>
+</div>
+<div id="p-card" hidden>
+<h2>Payment</h2>
+<div class="notice"><b>Test mode.</b> No real payment is taken. Use <b>4242 4242 4242 4242</b>, any future expiry and any 3 digit code. To see a decline, use 4000 0000 0000 0002. <button class="ghost sm" type="button" id="fill-test">Fill test card</button></div>
+<label for="c-num">Card number</label><input class="field" id="c-num" inputmode="numeric" maxlength="23" placeholder="1234 5678 9012 3456" autocomplete="off">
+<div class="row"><div><label for="c-exp">Expiry</label><input class="field" id="c-exp" inputmode="numeric" maxlength="5" placeholder="MM/YY" autocomplete="off"></div>
+<div><label for="c-cvc">Security code</label><input class="field" id="c-cvc" inputmode="numeric" maxlength="4" placeholder="123" autocomplete="off"></div></div>
+<div class="error" id="perr" role="alert"></div>
+<div class="row act"><button class="ghost" type="button" id="back2">Back</button><button class="primary" type="submit" id="pay"></button></div>
+</div>
+</form>
+
+<div id="v-done" class="done" hidden>
+<div class="tick" aria-hidden="true">&#10003;</div>
+<h2>Thank you!</h2>
+<p id="dmsg"></p>
+<ul id="dlist"></ul>
+<p class="ref" id="dref"></p>
+<button class="primary wide" id="dclose" type="button">Back to the registry</button>
+</div>
+</div></dialog>
+
+<script>
+const $=id=>document.getElementById(id);
+const TEST=['4242424242424242','5555555555554444','4000000000000002'];
+const SLUG=decodeURIComponent(location.pathname.split('/')[2]||'');
+let data={title:'',message:'',date:'',items:[]};
+let cart=[];
+try{cart=JSON.parse(localStorage.getItem('wr_cart_'+SLUG)||'[]')}catch(e){cart=[]}
+const saveCart=()=>{try{localStorage.setItem('wr_cart_'+SLUG,JSON.stringify(cart))}catch(e){}};
+let filter='open',query='',layout='grid',first=true,qvId=null,pane='details';
+try{layout=localStorage.getItem('wr_layout')==='list'?'list':'grid'}catch(e){}
+const say=m=>{if(window.toast)window.toast(m)};
+const ICON={
+  plus:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>',
+  check:'<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg>'
+};
+function money(v,cur){
+  const whole=Math.round(v*100)%100===0;
+  let t=v.toLocaleString('en-US',whole?{maximumFractionDigits:0}:{minimumFractionDigits:2,maximumFractionDigits:2});
+  if(cur==='R')t=t.replace(/,/g,' ');
+  return !cur?t:(cur.length===1?cur+t:cur+' '+t);
+}
+function el(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n}
+const byId=id=>data.items.find(i=>i.id===id);
+function cartInfo(){
+  const items=cart.map(byId).filter(Boolean);
+  const curs=[...new Set(items.map(i=>i.currency))];
+  const cents=items.reduce((s,i)=>s+Math.round(i.amount*100),0);
+  return {items,mixed:curs.length>1,cur:curs[0]||'',sum:cents/100};
+}
+
+/* loading placeholders */
+for(let i=0;i<6;i++){const s=el('div','skel');s.innerHTML='<i></i><b></b><b style="width:40%"></b>';$('grid').appendChild(s)}
+
+async function load(){
+  let r;try{r=await fetch('/api/guest/registry?slug='+encodeURIComponent(SLUG))}catch(e){return}
+  if(!r.ok){location.href='/';return}
+  data=await r.json();
+  cart=cart.filter(id=>{const i=byId(id);return i&&i.available});
+  saveCart();
+  if(first){first=false;if(data.items.length&&!data.items.some(i=>!i.bought))filter='all'}
+  render();
+}
+
+function card(it){
+  const inCart=cart.includes(it.id);
+  const c=el('article','gift'+(it.bought?' gone':'')+(inCart?' incart':''));
+  const media=el('div','media');
+  const pic=el('button','pic');pic.type='button';pic.setAttribute('aria-label','View details: '+it.title);pic.onclick=()=>openQV(it.id);
+  if(it.has_image){const img=el('img');img.alt='';img.loading='lazy';img.src='/img/'+it.id;pic.appendChild(img)}else pic.appendChild(el('span','noimg','No picture'));
+  media.appendChild(pic);
+  if(it.bought)media.appendChild(el('span','tag','Chosen'));
+  else if(it.available){
+    const qa=el('button','qa');qa.type='button';qa.innerHTML=inCart?ICON.check:ICON.plus;
+    qa.setAttribute('aria-label',(inCart?'Remove from cart: ':'Add to cart: ')+it.title);
+    qa.onclick=()=>toggle(it.id);media.appendChild(qa);
+  }
+  const gb=el('div','gb');
+  const nm=el('button','name',it.title);nm.type='button';nm.onclick=()=>openQV(it.id);
+  gb.append(nm,el('div','price',it.amount!=null?it.price:'Price not set'));
+  if(it.available){
+    const lb=el('button','lbtn'+(inCart?' on':''),inCart?'In cart \u2713':'Add to cart');lb.type='button';lb.onclick=()=>toggle(it.id);gb.appendChild(lb);
+  }
+  c.append(media,gb);return c;
+}
+
+function render(){
+  document.title=data.title;
+  $('title').textContent=data.title;
+  $('message').textContent=data.message;
+  $('when').textContent=data.date?new Date(data.date+'T00:00:00').toLocaleDateString(undefined,{day:'numeric',month:'long',year:'numeric'}):'';
+  const total=data.items.length,gone=data.items.filter(i=>i.bought).length;
+  $('progress').hidden=total===0;
+  $('fill').style.width=total?(gone/total*100)+'%':'0';
+  $('ptext').textContent=gone+' of '+total+' gifts chosen';
+  $('toolbar').hidden=total===0;
+  $('c-all').textContent=total||'';$('c-open').textContent=total-gone||'';$('c-gone').textContent=gone||'';
+  for(const b of $('chips').children)b.setAttribute('aria-pressed',b.dataset.f===filter);
+  for(const b of document.querySelectorAll('.views button'))b.setAttribute('aria-pressed',b.dataset.v===layout);
+  const q=query.trim().toLowerCase();
+  let list=data.items.filter(i=>(filter==='all'||(filter==='open'&&!i.bought)||(filter==='gone'&&i.bought))&&(!q||(i.title+' '+i.site).toLowerCase().includes(q)));
+  const s=$('sort').value;
+  if(s==='low')list.sort((a,b)=>(a.amount??1e12)-(b.amount??1e12));
+  else if(s==='high')list.sort((a,b)=>(b.amount??-1)-(a.amount??-1));
+  else list.sort((a,b)=>(a.bought?1:0)-(b.bought?1:0));
+  const grid=$('grid');grid.textContent='';grid.className='grid'+(layout==='list'?' list':'');
+  for(const it of list)grid.appendChild(card(it));
+  const em=$('empty');
+  em.hidden=list.length>0;
+  em.textContent=total===0?'No gifts have been added yet. Please check back soon.':'No gifts match. Try a different word or filter.';
+  renderBar();
+}
+
+function toggle(id){
+  const adding=!cart.includes(id);
+  cart=adding?[...cart,id]:cart.filter(x=>x!==id);
+  saveCart();say(adding?'Added to your cart':'Removed from your cart');
+  render();
+  if(qvId===id&&$('qv').open)fillQV();
+  if($('dlg').open&&!$('v-cart').hidden)renderCart();
+}
+
+/* gift details */
+function openQV(id){qvId=id;fillQV();if(!$('qv').open)$('qv').showModal()}
+function fillQV(){
+  const it=byId(qvId);if(!it){$('qv').close();return}
+  const box=$('qv-body');box.textContent='';
+  const m=el('div','qv-media');
+  if(it.has_image){const img=el('img');img.alt=it.title;img.src='/img/'+it.id;m.appendChild(img)}else m.appendChild(el('span','noimg','No picture'));
+  const d=el('div','qv-info');
+  d.appendChild(el('h2','',it.title));
+  d.appendChild(el('div','qv-price',it.amount!=null?it.price:'Price not set'));
+  if(it.site){const a=el('a','qv-shop','View at '+it.site+' \u2197');a.href=it.url;a.target='_blank';a.rel='noopener';d.appendChild(a)}
+  const inCart=cart.includes(it.id);
+  if(it.bought)d.appendChild(el('p','qv-note','This gift has already been chosen by another guest.'));
+  else if(!it.available)d.appendChild(el('p','qv-note','This gift is not available right now.'));
+  else{
+    const b=el('button',inCart?'ghost wide':'primary wide',inCart?'Remove from cart':'Add to cart \u00b7 '+it.price);b.type='button';b.onclick=()=>toggle(it.id);d.appendChild(b);
+    if(inCart){const v=el('button','primary wide','View cart');v.type='button';v.style.marginTop='8px';v.onclick=()=>{$('qv').close();openCart()};d.appendChild(v)}
+    d.appendChild(el('p','qv-note','It is marked as chosen once your payment goes through, so nobody doubles up.'));
+  }
+  box.append(m,d);
+}
+
+/* cart and checkout */
+function setStep(n){
+  $('steps').hidden=n<0;
+  [...$('steps').children].forEach((li,i)=>li.className=i<n?'done':(i===n?'now':''));
+}
+function showView(name){for(const v of ['cart','pay','done'])$('v-'+v).hidden=v!==name}
+function showPane(p){pane=p;$('p-details').hidden=p!=='details';$('p-card').hidden=p!=='card';setStep(p==='details'?1:2)}
+function renderBar(){
+  const c=cartInfo(),n=c.items.length;
+  $('ccount').hidden=n===0;$('ccount').textContent=n;
+  const b=$('cartbar');b.hidden=n===0||$('dlg').open||$('qv').open;
+  b.textContent='';
+  b.append(el('span','',n+(n===1?' gift':' gifts')+' in cart'),el('b','',c.mixed?'View cart':'View cart \u00b7 '+money(c.sum,c.cur)));
+}
+function renderCart(){
+  const c=cartInfo();
+  const box=$('lines');box.textContent='';
+  if(!c.items.length){
+    const e=el('div','cart-empty');e.append(el('p','','Your cart is empty.'));
+    const b=el('button','ghost','Browse gifts');b.type='button';b.onclick=()=>$('dlg').close();e.appendChild(b);box.appendChild(e);
+  }
+  for(const it of c.items){
+    const row=el('div','line');
+    if(it.has_image){const img=el('img');img.alt='';img.src='/img/'+it.id;row.appendChild(img)}else row.appendChild(el('div','ph'));
+    const t=el('div','t');t.append(el('b','',it.title),el('span','',it.price));
+    const rm=el('button','rm','\u00d7');rm.type='button';rm.setAttribute('aria-label','Remove '+it.title);
+    rm.onclick=()=>{toggle(it.id)};
+    row.append(t,rm);box.appendChild(row);
+  }
+  $('ctotal').textContent=c.mixed?'\u2014':money(c.sum,c.cur);
+  $('cwarn').hidden=!c.mixed;
+  $('tocheckout').disabled=!c.items.length||c.mixed;
+}
+function openCart(){renderCart();showView('cart');setStep(0);if(!$('dlg').open)$('dlg').showModal();renderBar()}
+$('cartbtn').onclick=openCart;
+$('cartbar').onclick=openCart;
+$('x').onclick=()=>$('dlg').close();
+$('qv-x').onclick=()=>$('qv').close();
+for(const d of ['dlg','qv'])$(d).addEventListener('click',e=>{if(e.target===$(d))$(d).close()});
+$('dlg').addEventListener('close',renderBar);
+$('qv').addEventListener('close',renderBar);
+$('tocheckout').onclick=()=>{
+  const c=cartInfo();
+  $('pay').textContent='Pay '+money(c.sum,c.cur);
+  $('derr').textContent='';$('perr').textContent='';
+  showView('pay');showPane('details');$('g-name').focus();
+};
+$('back').onclick=()=>{renderCart();showView('cart');setStep(0)};
+$('back2').onclick=()=>{$('perr').textContent='';showPane('details')};
+
+/* gallery controls */
+for(const b of $('chips').children)b.onclick=()=>{filter=b.dataset.f;render()};
+$('q').addEventListener('input',e=>{query=e.target.value;render()});
+$('sort').onchange=render;
+for(const b of document.querySelectorAll('.views button'))b.onclick=()=>{layout=b.dataset.v;try{localStorage.setItem('wr_layout',layout)}catch(e){}render()};
+
+/* card fields */
+$('c-num').addEventListener('input',e=>{
+  const d=e.target.value.replace(/\D/g,'').slice(0,19);
+  e.target.value=d.replace(/(.{4})/g,'$1 ').trim();
+});
+$('c-exp').addEventListener('input',e=>{
+  let d=e.target.value.replace(/\D/g,'').slice(0,4);
+  if(d.length>2)d=d.slice(0,2)+'/'+d.slice(2);
+  e.target.value=d;
+});
+$('c-cvc').addEventListener('input',e=>{e.target.value=e.target.value.replace(/\D/g,'').slice(0,4)});
+$('fill-test').onclick=()=>{
+  $('c-num').value='4242 4242 4242 4242';
+  const y=(new Date().getFullYear()+3)%100;
+  $('c-exp').value='12/'+String(y).padStart(2,'0');$('c-cvc').value='123';
+};
+
+$('v-pay').addEventListener('submit',async ev=>{
+  ev.preventDefault();
+  if(pane==='details'){
+    if(!$('g-name').value.trim()){$('derr').textContent='Please enter your name.';$('g-name').focus();return}
+    if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test($('g-email').value.trim())){$('derr').textContent='Please enter a valid email address.';$('g-email').focus();return}
+    $('derr').textContent='';showPane('card');$('c-num').focus();return;
+  }
+  const num=$('c-num').value.replace(/\D/g,'');
+  if(!TEST.includes(num)){
+    $('perr').className='error';
+    $('perr').textContent='Test mode only accepts the test cards listed above. Please do not enter a real card.';
+    return;
+  }
+  const c=cartInfo();
+  $('pay').disabled=true;$('perr').className='';$('perr').textContent='Processing payment\u2026';
+  try{
+    const r=await fetch('/api/guest/checkout',{method:'POST',headers:{'X-Registry':'1','Content-Type':'application/json'},body:JSON.stringify({
+      slug:SLUG,ids:c.items.map(i=>i.id),name:$('g-name').value,email:$('g-email').value,message:$('g-msg').value,
+      card:{number:num,expiry:$('c-exp').value,cvc:$('c-cvc').value}})});
+    const d=await r.json();
+    if(d.error){
+      $('perr').className='error';$('perr').textContent=d.error;
+      if(d.code==='unavailable'){await load();renderCart();showView('cart');setStep(0)}
+      return;
+    }
+    cart=[];saveCart();
+    $('dmsg').textContent='Your payment of '+d.order.total+' was received (test payment). The couple will see your gift and message.';
+    const ul=$('dlist');ul.textContent='';
+    for(const i of d.order.items)ul.appendChild(el('li','',i.title));
+    $('dref').textContent='Reference '+d.order.ref+' \u00b7 '+d.order.payment;
+    $('c-num').value='';$('c-exp').value='';$('c-cvc').value='';
+    showView('done');setStep(-1);await load();
+  }catch(err){$('perr').className='error';$('perr').textContent='Something went wrong. Please try again.'}
+  finally{$('pay').disabled=false}
+});
+$('dclose').onclick=()=>$('dlg').close();
+load();
+</script></body></html>
+'''
+
+# ---------------------------------------------------------------------------
+# Visual theme (eucalyptus + brass). Layered on top of BASE_CSS by the assembly
+# step below, so the variables here override the plain defaults.
+# ---------------------------------------------------------------------------
+
+_SPRIG = (
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 120 220' fill='none' "
+    "stroke='%s' stroke-width='1.3' stroke-linecap='round'>"
+    "<path d='M60 214C57 150 63 80 60 8'/>"
+    "<path d='M60 176C32 172 20 150 24 132C48 138 60 154 60 176Z'/>"
+    "<path d='M60 176C88 172 100 150 96 132C72 138 60 154 60 176Z'/>"
+    "<path d='M60 128C36 122 26 102 30 86C50 92 60 108 60 128Z'/>"
+    "<path d='M60 128C84 122 94 102 90 86C70 92 60 108 60 128Z'/>"
+    "<path d='M60 80C42 74 36 58 40 46C54 52 60 64 60 80Z'/>"
+    "<path d='M60 80C78 74 84 58 80 46C66 52 60 64 60 80Z'/>"
+    "<path d='M60 8C52 22 54 34 60 40C66 34 68 22 60 8Z'/>"
+    "</svg>"
+)
+
+
+def _sprig(color):
+    return "url(\"data:image/svg+xml," + urllib.parse.quote(_SPRIG % color, safe="/:=") + "\")"
+
+
+THEME_CSS = r"""
+:root{
+  --bg:#f2f5f2;--surface:#ffffff;--text:#18231f;--muted:#64726b;--line:#dde4df;
+  --accent:#2c5a4c;--accent-text:#fff;--error:#a8402f;--ok:#2c7a57;
+  --brass:#a98a52;--wash:#e8efea;
+  --serif:"Iowan Old Style","Palatino Linotype",Palatino,"Book Antiqua","Hoefler Text",Georgia,serif;
+  --shadow:0 1px 2px rgba(24,35,31,.06),0 8px 28px -12px rgba(24,35,31,.18);
+  --shadow-lg:0 2px 4px rgba(24,35,31,.08),0 22px 48px -16px rgba(24,35,31,.28);
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#0f1614;--surface:#16211e;--text:#eaf1ed;--muted:#9aaaa2;--line:#27352f;
+  --accent:#8fc7b3;--accent-text:#0c1a15;--error:#f19584;--ok:#76d3a4;
+  --brass:#d3b67e;--wash:#1b2a25;
+  --shadow:0 1px 2px rgba(0,0,0,.4),0 8px 28px -12px rgba(0,0,0,.6);
+  --shadow-lg:0 2px 4px rgba(0,0,0,.5),0 22px 48px -16px rgba(0,0,0,.7);
+}}
+body{background:var(--bg);-webkit-font-smoothing:antialiased;letter-spacing:.005em}
+h1,h2,#title{font-family:var(--serif)}
+.primary{border-radius:999px;padding:13px 22px;letter-spacing:.02em;transition:transform .15s,box-shadow .15s,filter .15s}
+.primary:hover:not(:disabled){transform:translateY(-1px);box-shadow:0 8px 20px -8px var(--accent);filter:brightness(1.06)}
+.primary:active:not(:disabled){transform:none}
+.ghost{border-radius:999px;transition:border-color .15s,background .15s}
+.ghost:hover{background:var(--wash)}
+.field{border-radius:12px;transition:border-color .15s,box-shadow .15s}
+.field:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 22%,transparent)}
+.card{border-radius:18px;box-shadow:var(--shadow);border-color:transparent;transition:transform .25s cubic-bezier(.2,.7,.2,1),box-shadow .25s}
+.card:hover{transform:translateY(-3px);box-shadow:var(--shadow-lg)}
+.pic{position:relative;background:#fbfbf9;overflow:hidden}
+.pic img{transition:transform .5s cubic-bezier(.2,.7,.2,1);padding:10px}
+.card:hover .pic img{transform:scale(1.045)}
+.body{padding:14px 16px 16px;gap:5px}
+.name{font-size:.97rem;font-weight:600}
+.price{font-family:var(--serif);font-size:1.3rem;font-weight:600;color:var(--text)}
+.card.gifted{box-shadow:none;border:1px solid var(--line);background:transparent}
+.card.gifted:hover{transform:none}
+.ribbon{position:absolute;left:12px;top:12px;padding:5px 12px;border-radius:999px;background:var(--text);color:var(--bg);font-size:.76rem;font-weight:600;letter-spacing:.03em;opacity:1!important}
+.card.gifted .pic img{filter:grayscale(.85)}
+.grid{grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:22px}
+.toasts{position:fixed;left:50%;bottom:92px;transform:translateX(-50%);display:flex;flex-direction:column;gap:8px;align-items:center;z-index:100;pointer-events:none}
+.toast{background:var(--text);color:var(--bg);padding:10px 18px;border-radius:999px;font-size:.88rem;font-weight:600;box-shadow:var(--shadow-lg);animation:tin .25s ease-out}
+.toast.out{opacity:0;transform:translateY(6px);transition:.3s}
+@keyframes tin{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.pill{padding:8px 15px;border:1px solid var(--line);border-radius:999px;background:var(--surface);font-size:.86rem;font-weight:600;color:var(--muted);transition:.15s}
+.pill:hover{border-color:var(--accent);color:var(--text)}
+.pill[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:var(--accent-text)}
+.pill small{opacity:.7;font-weight:500;margin-left:5px}
+.search{position:relative;flex:1;min-width:180px;max-width:320px}
+.search input{width:100%;padding:9px 14px 9px 38px;border:1px solid var(--line);border-radius:999px;background:var(--surface)}
+.search input:focus{outline:none;border-color:var(--accent)}
+.search svg{position:absolute;left:13px;top:50%;transform:translateY(-50%);width:16px;height:16px;stroke:var(--muted);fill:none;stroke-width:2}
+.nomatch{grid-column:1/-1;text-align:center;color:var(--muted);padding:40px 0}
+.skel{border-radius:18px;background:var(--surface);box-shadow:var(--shadow);overflow:hidden}
+.skel i{display:block;aspect-ratio:1;background:linear-gradient(100deg,var(--wash) 30%,var(--surface) 50%,var(--wash) 70%);background-size:300% 100%;animation:sh 1.4s linear infinite}
+.skel b{display:block;height:14px;margin:14px 16px;border-radius:7px;background:var(--wash)}
+@keyframes sh{to{background-position:-300% 0}}
+#confetti{position:fixed;inset:0;pointer-events:none;z-index:200}
+dialog{box-shadow:var(--shadow-lg)}
+dialog[open]{animation:dpop .22s ease-out}
+@keyframes dpop{from{opacity:0;transform:translateY(10px) scale(.98)}to{opacity:1;transform:none}}
+"""
+
+GUEST_CSS = r"""
+html{scroll-behavior:smooth}
+body{padding:0 0 40px}
+.wrap{max-width:1180px;margin:0 auto;padding:0 22px}
+.top{position:sticky;top:0;z-index:30;background:color-mix(in srgb,var(--bg) 88%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid color-mix(in srgb,var(--line) 70%,transparent);padding-top:env(safe-area-inset-top)}
+.top .wrap{display:flex;align-items:center;justify-content:space-between;height:58px}
+.mark{display:flex;align-items:center;gap:9px;font-family:var(--serif);font-weight:600;font-size:1.05rem;text-decoration:none;color:var(--muted)}
+.mark i{width:9px;height:9px;transform:rotate(45deg);background:var(--brass);display:block}
+.cartbtn{display:inline-flex;align-items:center;gap:8px;padding:8px 16px;border:1px solid var(--line);border-radius:999px;background:var(--surface);font-weight:600;font-size:.9rem;transition:.15s}
+.cartbtn:hover{border-color:var(--accent)}
+.cartbtn b{min-width:20px;height:20px;padding:0 6px;border-radius:10px;background:var(--accent);color:var(--accent-text);font-size:.75rem;display:grid;place-items:center}
+.cartbtn b[hidden]{display:none}
+.hero{position:relative;text-align:center;padding:50px 0 28px}
+.hero::before,.hero::after{content:"";position:absolute;top:30px;width:64px;height:118px;opacity:.7;background:SPRIG_L center/contain no-repeat}
+.hero::before{left:max(0px,calc(50% - 330px));transform:rotate(-14deg)}
+.hero::after{right:max(0px,calc(50% - 330px));transform:scaleX(-1) rotate(-14deg)}
+.when{font-family:var(--serif);letter-spacing:.22em;text-transform:uppercase;font-size:.76rem;color:var(--brass);margin-bottom:14px}
+.when:empty{display:none}
+.hero h1{position:relative;font-size:clamp(2.1rem,5.5vw,3.5rem);line-height:1.08;letter-spacing:-.015em;font-weight:400;margin:0 auto 14px;max-width:640px}
+.hero p{position:relative;font-family:var(--serif);font-size:1.06rem;line-height:1.6;color:var(--muted);max-width:520px;margin:0 auto;white-space:pre-line}
+.hero p:empty{display:none}
+.prog{max-width:280px;margin:22px auto 0}
+.prog .track{height:3px;border-radius:2px;background:var(--line);overflow:hidden}
+.prog .track i{display:block;height:100%;width:0;background:var(--brass);transition:width .5s}
+.prog small{display:block;margin-top:8px;font-family:var(--serif);font-style:italic;color:var(--muted)}
+.toolbar{position:sticky;top:58px;z-index:20;display:flex;justify-content:space-between;align-items:center;gap:10px 16px;flex-wrap:wrap;padding:12px 0;margin-bottom:8px;background:color-mix(in srgb,var(--bg) 92%,transparent);backdrop-filter:blur(10px)}
+.toolbar[hidden]{display:none}
+.tl,.tr{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.tl{flex:1;min-width:0}
+.tl .search{flex:1;min-width:150px;max-width:280px}
+.tr select{padding:8px 14px;border:1px solid var(--line);border-radius:999px;background:var(--surface);font-size:.88rem}
+.views{display:inline-flex;border:1px solid var(--line);border-radius:999px;background:var(--surface);padding:3px}
+.views button{border:0;background:transparent;width:34px;height:30px;border-radius:999px;color:var(--muted);display:grid;place-items:center}
+.views button[aria-pressed=true]{background:var(--accent);color:var(--accent-text)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(205px,1fr));gap:20px;padding-top:6px}
+.gift{background:var(--surface);border-radius:16px;overflow:hidden;box-shadow:var(--shadow);display:flex;flex-direction:column;transition:transform .25s cubic-bezier(.2,.7,.2,1),box-shadow .25s}
+.gift:hover{transform:translateY(-3px);box-shadow:var(--shadow-lg)}
+.media{position:relative;aspect-ratio:1/1;background:#fbfbf9;overflow:hidden}
+.pic{all:unset;display:block;width:100%;height:100%;cursor:zoom-in;box-sizing:border-box}
+.pic:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.pic img{width:100%;height:100%;object-fit:contain;padding:14px;box-sizing:border-box;transition:transform .5s cubic-bezier(.2,.7,.2,1)}
+.gift:hover .pic img{transform:scale(1.04)}
+.noimg{display:grid;place-items:center;height:100%;color:#999;font-size:.85rem}
+.qa{position:absolute;right:10px;bottom:10px;width:40px;height:40px;border-radius:50%;border:0;background:var(--surface);color:var(--accent);box-shadow:var(--shadow-lg);display:grid;place-items:center;transition:transform .15s,background .15s}
+.qa:hover{transform:scale(1.08)}
+.gift.incart .qa{background:var(--accent);color:var(--accent-text)}
+.gift.incart{box-shadow:0 0 0 2px var(--accent),var(--shadow)}
+.tag{position:absolute;left:10px;top:10px;padding:4px 11px;border-radius:999px;background:var(--text);color:var(--bg);font-size:.74rem;font-weight:600;letter-spacing:.03em}
+.gift.gone{box-shadow:none;border:1px solid var(--line);background:transparent}
+.gift.gone:hover{transform:none}
+.gift.gone .pic img{filter:grayscale(.9);opacity:.6}
+.gift.gone .name,.gift.gone .price{color:var(--muted)}
+.gb{padding:12px 14px 14px;display:flex;flex-direction:column;gap:3px;flex:1;min-width:0}
+.name{all:unset;box-sizing:border-box;cursor:pointer;font-weight:600;font-size:.92rem;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.name:hover{color:var(--accent)}
+.name:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:4px}
+.price{font-family:var(--serif);font-size:1.18rem;font-weight:600}
+.lbtn{display:none;padding:8px 16px;border-radius:999px;border:1px solid var(--accent);background:var(--accent);color:var(--accent-text);font-weight:600;font-size:.85rem;white-space:nowrap}
+.lbtn.on{background:var(--wash);color:var(--accent)}
+.grid.list{grid-template-columns:1fr;gap:10px}
+.list .gift{flex-direction:row;align-items:center}
+.list .media{width:104px;flex:none}
+.list .gb{flex-direction:row;align-items:center;gap:6px 16px;padding:10px 16px 10px 14px;flex-wrap:wrap}
+.list .name{flex:1 1 220px;font-size:.95rem}
+.list .lbtn{display:inline-block}
+.list .qa{display:none}
+.empty{text-align:center;color:var(--muted);padding:56px 0;font-family:var(--serif);font-size:1.1rem}
+.empty[hidden]{display:none}
+.foot{text-align:center;color:var(--muted);font-size:.85rem;padding:56px 0 0}
+.foot a{color:var(--accent);font-weight:600}
+.cartbar{position:fixed;left:14px;right:14px;bottom:calc(14px + env(safe-area-inset-bottom));z-index:40;display:none;justify-content:space-between;align-items:center;gap:12px;padding:15px 22px;border:0;border-radius:999px;background:var(--accent);color:var(--accent-text);font-weight:600;box-shadow:var(--shadow-lg)}
+.cartbar b{font-family:var(--serif);font-size:1.05rem}
+.toasts{bottom:90px}
+dialog{border:0}
+#qv{max-width:760px;border-radius:24px}
+#qv[open]{animation:dpop .22s ease-out}
+.qv{position:relative;padding:20px}
+.qv-body{display:grid;grid-template-columns:1fr 1fr;gap:26px;align-items:center}
+.qv-media{aspect-ratio:1;background:#fbfbf9;border-radius:18px;overflow:hidden;display:grid;place-items:center}
+.qv-media img{width:100%;height:100%;object-fit:contain;padding:14px;box-sizing:border-box}
+.qv-info h2{font-family:var(--serif);font-weight:500;font-size:1.5rem;line-height:1.2;margin:0 0 10px}
+.qv-price{font-family:var(--serif);font-size:1.8rem;font-weight:600;margin-bottom:6px}
+.qv-shop{display:inline-block;color:var(--accent);font-weight:600;font-size:.9rem;margin-bottom:18px}
+.qv-note{color:var(--muted);font-size:.85rem;margin:12px 0 0}
+.wide{width:100%}
+.close{position:absolute;right:14px;top:10px;z-index:2;width:34px;height:34px;border:0;border-radius:50%;background:var(--wash);font-size:1.4rem;line-height:1;color:var(--muted);display:grid;place-items:center;padding:0}
+.close:hover{color:var(--text)}
+#dlg{margin:0 0 0 auto;height:100%;max-height:100%;width:100%;max-width:440px;border-radius:24px 0 0 24px}
+#dlg[open]{animation:drawer .3s cubic-bezier(.2,.7,.2,1)}
+@keyframes drawer{from{transform:translateX(40px);opacity:0}to{transform:none;opacity:1}}
+#dlg .dlg{position:relative;padding:26px 24px 30px}
+.dlg h2{font-size:1.6rem;font-weight:400;margin:0 0 6px;padding-right:36px}
+.dlg .sub{color:var(--muted);margin:0 0 6px;font-size:.92rem}
+.opt{opacity:.7}
+.steps2{display:flex;gap:6px;list-style:none;padding:0;margin:0 0 22px;counter-reset:s}
+.steps2 li{flex:1;counter-increment:s;font-size:.78rem;font-weight:600;color:var(--muted);display:flex;flex-direction:column;gap:6px}
+.steps2 li::before{content:"";height:3px;border-radius:2px;background:var(--line)}
+.steps2 li.now,.steps2 li.done{color:var(--text)}
+.steps2 li.now::before,.steps2 li.done::before{background:var(--accent)}
+.steps2[hidden]{display:none}
+.line{display:flex;gap:12px;align-items:center;padding:12px 0;border-bottom:1px solid var(--line)}
+.line img,.line .ph{width:56px;height:56px;object-fit:contain;background:#fff;border-radius:12px;border:1px solid var(--line);flex:none}
+.line .t{flex:1;min-width:0;font-size:.92rem}
+.line .t b{display:block;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.line .t span{font-family:var(--serif);font-weight:600}
+.line .rm{border:0;background:var(--wash);color:var(--muted);width:30px;height:30px;border-radius:50%;font-size:1.2rem;line-height:1;padding:0}
+.line .rm:hover{color:var(--error)}
+.cart-empty{text-align:center;color:var(--muted);padding:40px 0}
+.total{display:flex;justify-content:space-between;font-family:var(--serif);font-weight:600;font-size:1.4rem;margin:18px 0}
+.notice{font-size:.82rem;background:var(--wash);border-radius:12px;padding:12px 14px;color:var(--muted);margin:10px 0 4px}
+.notice b{color:var(--text)}
+.ghost.sm{margin-top:8px;padding:4px 12px;font-size:.8rem}
+.act{margin-top:22px}
+#perr,#derr{min-height:1.3em;margin:10px 0 0;font-size:.9rem}
+.done{text-align:center;padding:30px 0 10px}
+.done .tick{width:60px;height:60px;border-radius:50%;background:var(--brass);color:#fff;font-size:1.8rem;display:flex;align-items:center;justify-content:center;margin:0 auto 14px;box-shadow:0 0 0 8px color-mix(in srgb,var(--brass) 20%,transparent)}
+.done h2{font-size:2.2rem;padding:0}
+.done ul{text-align:left;padding-left:20px;margin:14px 0}
+.done .ref{color:var(--muted);font-size:.85rem}
+@media (max-width:760px){.cartbar:not([hidden]){display:flex}body{padding-bottom:80px}}
+@media (max-width:640px){
+  .wrap{padding:0 14px}
+  .hero{padding:34px 0 20px}.hero::before,.hero::after{display:none}
+  .grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  .gb{padding:10px 12px 12px}.name{font-size:.84rem}.price{font-size:1.05rem}
+  .tl .search{max-width:none;flex-basis:100%}
+  .toolbar{top:58px}
+  .list .media{width:84px}.list .gb{padding:8px 12px}
+  #qv{max-width:none;width:100%;margin:auto 0 0;border-radius:24px 24px 0 0;max-height:92vh}
+  .qv-body{grid-template-columns:1fr;gap:16px}
+  .qv-media{max-height:42vh}
+  #dlg{border-radius:0}
+}
+""".replace("SPRIG_L", _sprig("%23a98a52"))
+
+ADMIN_CSS = r"""
+body{padding:0 16px 80px}
+main{max-width:1080px}
+.top{position:sticky;top:0;z-index:6;margin:0 -16px 28px;padding:12px 16px;background:color-mix(in srgb,var(--bg) 86%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
+.top b{font-family:var(--serif);font-size:1.15rem;font-weight:600;display:flex;align-items:center;gap:10px}
+.top b::before{content:"";width:9px;height:9px;transform:rotate(45deg);background:var(--brass)}
+.share input{border-radius:999px;padding:8px 14px}
+.share a{text-decoration:none}
+header{padding:10px 0 6px}
+#title{font-size:2.6rem;letter-spacing:-.01em}
+#message{font-family:var(--serif);font-size:1.05rem}
+#title:hover,#title:focus,#message:hover,#message:focus{border-bottom-color:var(--brass)}
+.stat{position:relative;border-radius:18px;box-shadow:var(--shadow);border-color:transparent;padding:18px 20px 18px 24px;overflow:hidden}
+.stat::before{content:"";position:absolute;left:0;top:16px;bottom:16px;width:3px;border-radius:0 3px 3px 0;background:var(--brass)}
+.stat b{font-family:var(--serif);font-size:2rem;font-weight:600;line-height:1.1}
+.tabs{border-bottom:0;background:var(--wash);padding:4px;border-radius:999px;display:inline-flex;margin-bottom:22px}
+.tab{border-radius:999px;border:0!important;padding:8px 20px}
+.tab[aria-selected=true]{background:var(--surface);box-shadow:var(--shadow);color:var(--text)}
+#add{max-width:680px;background:var(--surface);padding:6px;border-radius:999px;box-shadow:var(--shadow)}
+#add .field{border:0;background:transparent;box-shadow:none!important}
+#add .primary{padding:10px 20px}
+#add .ghost{border:0;color:var(--accent);font-weight:600}
+.drophint{border-radius:18px;background:transparent}
+.shopbar{max-width:100%;justify-content:center}
+.chip{box-shadow:var(--shadow);border-color:transparent}
+.tools{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:space-between;margin:6px 0 18px}
+.actions button{border-radius:999px}
+.warn{background:color-mix(in srgb,var(--error) 12%,transparent);padding:3px 9px;border-radius:999px;align-self:flex-start}
+.badge{display:inline-block;align-self:flex-start;padding:3px 10px;border-radius:999px;background:var(--wash)}
+.order{border-radius:18px;box-shadow:var(--shadow);border-color:transparent;padding:18px 20px}
+.order .head{font-family:var(--serif);font-size:1.1rem}
+.order .msg{font-family:var(--serif);font-style:italic;border-left-color:var(--brass)}
+#status:not(:empty){background:var(--surface);border-radius:999px;padding:8px 16px;width:fit-content;box-shadow:var(--shadow)}
+.empty{font-family:var(--serif);font-size:1.15rem}
+.brandlink{text-decoration:none;color:inherit}.brandlink b span{font-family:system-ui,sans-serif;font-weight:500;font-size:.8rem;color:var(--muted);margin-left:4px}
+.acct{display:flex;align-items:center;gap:10px;font-size:.85rem;color:var(--muted)}
+.meta-row{display:flex;gap:22px;justify-content:center;align-items:center;flex-wrap:wrap;margin-top:6px;font-size:.88rem;color:var(--muted)}
+.meta-row label{display:flex;align-items:center;gap:8px;margin:0}
+.meta-row input[type=date]{padding:6px 10px;border:1px solid var(--line);border-radius:999px;background:var(--surface)}
+.meta-row .tog input{accent-color:var(--accent);width:16px;height:16px}
+@media (max-width:760px){.top{gap:10px}.acct #who{display:none}}
+
+.onboard{background:var(--surface);border-radius:18px;box-shadow:var(--shadow);padding:18px 22px;margin-bottom:22px;display:grid;grid-template-columns:auto 1fr;gap:4px 22px;align-items:center}
+.onboard b{font-family:var(--serif);font-size:1.2rem;font-weight:600}
+.onboard span{color:var(--muted);font-size:.85rem;justify-self:end}
+.onboard ul{grid-column:1/-1;list-style:none;padding:0;margin:10px 0 0;display:flex;gap:10px;flex-wrap:wrap}
+.onboard li{padding:8px 16px;border:1px solid var(--line);border-radius:999px;font-size:.88rem;font-weight:600;color:var(--muted)}
+.onboard li::before{content:"\25CB";margin-right:8px}
+.onboard li.ok{background:var(--wash);color:var(--accent);border-color:transparent}
+.onboard li.ok::before{content:"\2713"}
+.card .name{font-size:.95rem}
+@media (max-width:760px){.acct{order:3}}
+"""
+
+COMMON_JS = r"""
+(function(){
+const mk=(t,c,x)=>{const n=document.createElement(t);if(c)n.className=c;if(x!==undefined)n.textContent=x;return n};
+const tw=mk('div','toasts');tw.setAttribute('role','status');document.body.appendChild(tw);
+window.toast=function(m){const t=mk('div','toast',m);tw.appendChild(t);
+  setTimeout(()=>{t.classList.add('out');setTimeout(()=>t.remove(),320)},2200)};
+const SEARCH_SVG='<svg viewBox="0 0 24 24" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>';
+window.__mkSearch=function(ph,cb){
+  const w=mk('div','search');w.innerHTML=SEARCH_SVG;
+  const i=mk('input');i.type='search';i.placeholder=ph;i.setAttribute('aria-label',ph);
+  i.addEventListener('input',()=>cb());w.appendChild(i);return {wrap:w,input:i};
+};
+window.__mkChips=function(defs,cb){
+  const box=mk('div','chips');const btns={};let cur=defs[0][0];
+  for(const [key,label] of defs){
+    const b=mk('button','pill');b.type='button';b.setAttribute('aria-pressed',key===cur);
+    b.append(label,mk('small','',''));
+    b.onclick=()=>{cur=key;for(const k in btns)btns[k].setAttribute('aria-pressed',k===cur);cb()};
+    btns[key]=b;box.appendChild(b);
+  }
+  return {box,get:()=>cur,count:(k,n)=>{btns[k].lastChild.textContent=n}};
+};
+})();
+"""
+
+GUEST_JS = r"""
+(function(){
+const $=id=>document.getElementById(id);
+function confetti(){
+  const cv=document.createElement('canvas');cv.id='confetti';document.body.appendChild(cv);
+  const x=cv.getContext('2d'),W=cv.width=innerWidth,H=cv.height=innerHeight;
+  const cs=getComputedStyle(document.documentElement);
+  const cols=[cs.getPropertyValue('--brass'),cs.getPropertyValue('--accent'),'#ffffff','#e7d9b8'];
+  const P=Array.from({length:140},()=>({x:W/2+(Math.random()-.5)*160,y:H*.55,vx:(Math.random()-.5)*14,vy:-Math.random()*15-4,
+    s:Math.random()*7+4,r:Math.random()*6,vr:(Math.random()-.5)*.3,c:cols[Math.random()*cols.length|0]}));
+  let t=0;(function f(){x.clearRect(0,0,W,H);t++;
+    for(const p of P){p.vy+=.35;p.x+=p.vx;p.y+=p.vy;p.vx*=.99;p.r+=p.vr;
+      x.save();x.translate(p.x,p.y);x.rotate(p.r);x.fillStyle=p.c;x.fillRect(-p.s/2,-p.s/4,p.s,p.s/2);x.restore()}
+    t<170?requestAnimationFrame(f):cv.remove()})();
+}
+if(!matchMedia('(prefers-reduced-motion:reduce)').matches){
+  new MutationObserver(()=>{if(!$('v-done').hidden)confetti()}).observe($('v-done'),{attributes:true,attributeFilter:['hidden']});
+}
+})();
+"""
+
+ADMIN_JS = r"""
+(function(){
+const $=id=>document.getElementById(id);
+const grid=$('grid');
+const open=document.createElement('a');open.className='ghost';open.textContent='Preview';open.target='_blank';open.rel='noopener';open.id='preview';open.href='#';
+open.style.textDecoration='none';
+$('copy').after(open);
+$('copy').addEventListener('click',()=>window.toast('Guest link copied'));
+const chips=window.__mkChips([['all','All'],['open','Available'],['gone','Gifted'],['price','Needs a price']],apply);
+const srch=window.__mkSearch('Search items',apply);
+const tools=document.createElement('div');tools.className='tools';
+tools.append(chips.box,srch.wrap);grid.before(tools);
+let known=null;
+function apply(){
+  const q=srch.input.value.trim().toLowerCase(),f=chips.get();
+  let n={all:0,open:0,gone:0,price:0},shown=0;
+  for(const c of grid.querySelectorAll('.card')){
+    const g=c.classList.contains('gifted'),np=!!c.querySelector('.warn');
+    n.all++;g?n.gone++:n.open++;if(np)n.price++;
+    const ok=(f==='all'||(f==='open'&&!g)||(f==='gone'&&g)||(f==='price'&&np))&&(!q||c.textContent.toLowerCase().includes(q));
+    c.style.display=ok?'':'none';if(ok)shown++;
+  }
+  for(const k in n)chips.count(k,n[k]||'');
+  tools.style.display=n.all?'':'none';
+  let nm=grid.querySelector('.nomatch');
+  if(n.all&&!shown){if(!nm){nm=document.createElement('div');nm.className='nomatch';nm.textContent='Nothing matches that filter.';grid.appendChild(nm)}}
+  else if(nm)nm.remove();
+  if(known!==null){
+    if(n.all>known)window.toast('Item added to your registry');
+    else if(n.all<known)window.toast('Item removed');
+  }
+  known=n.all;
+}
+new MutationObserver(apply).observe(grid,{childList:true});
+for(const id of ['title','message'])$(id).addEventListener('change',()=>window.toast('Saved'));
+$('wdate').addEventListener('change',async()=>{await api('/api/settings',{date:$('wdate').value});window.toast('Wedding date saved')});
+$('listed').addEventListener('change',async()=>{await api('/api/settings',{listed:$('listed').checked});window.toast($('listed').checked?'Your registry can be found by search':'Your registry is hidden from search')});
+$('logout').addEventListener('click',async()=>{await api('/api/logout');location.href='/'});
+const ob=document.createElement('div');ob.className='onboard';ob.hidden=true;
+document.querySelector('.stats').before(ob);
+const wasShared=()=>{try{return localStorage.getItem('wr_shared')==='1'}catch(e){return false}};
+function markShared(){try{localStorage.setItem('wr_shared','1')}catch(e){}paintOb()}
+function paintOb(){
+  if(typeof state==='undefined'||!state.items)return;
+  const steps=[['Add your first gift',state.items.length>0],['Write a short welcome message',!!(state.message||'').trim()],['Share your link with guests',wasShared()]];
+  const left=steps.filter(s=>!s[1]).length;
+  ob.hidden=left===0;if(!left)return;
+  ob.textContent='';
+  const h=document.createElement('b');h.textContent='Get your registry ready';ob.appendChild(h);
+  const sub=document.createElement('span');sub.textContent=(3-left)+' of 3 done';ob.appendChild(sub);
+  const ul=document.createElement('ul');
+  for(const [t,ok] of steps){const li=document.createElement('li');li.textContent=t;if(ok)li.className='ok';ul.appendChild(li)}
+  ob.appendChild(ul);
+}
+const share=document.createElement('button');share.className='ghost';share.type='button';share.textContent='Share';
+$('copy').after(share);
+share.addEventListener('click',()=>{
+  const url=$('glink').value;if(!url)return;
+  if(navigator.share){navigator.share({title:document.title,text:'Our wedding registry',url}).then(markShared).catch(()=>{})}
+  else{window.open('https://wa.me/?text='+encodeURIComponent('Our wedding registry: '+url),'_blank','noopener');markShared()}
+});
+$('copy').addEventListener('click',markShared);
+$('message').addEventListener('input',()=>{if(typeof state!=='undefined'){state.message=$('message').value;paintOb()}});
+new MutationObserver(paintOb).observe(grid,{childList:true});
+})();
+"""
+
+
+def _theme(page, css, js):
+    page = page.replace("</style></head>", THEME_CSS + css + "</style></head>", 1)
+    return page.replace(
+        "</script></body></html>",
+        "</script><script>" + COMMON_JS + js + "</script></body></html>", 1)
+
+
+ADMIN_PAGE = ADMIN_PAGE.replace("/*BASE*/", BASE_CSS).replace("__BM__", json.dumps(BOOKMARKLET))
+GUEST_PAGE = GUEST_PAGE.replace("/*BASE*/", BASE_CSS)
+ADMIN_PAGE = _theme(ADMIN_PAGE, ADMIN_CSS, ADMIN_JS)
+GUEST_PAGE = _theme(GUEST_PAGE, GUEST_CSS, GUEST_JS)
+
+# ---------------------------------------------------------------------------
+# Public site: landing page, log in / create account, not found
+# ---------------------------------------------------------------------------
+
+SITE_CSS = r"""
+html{scroll-behavior:smooth}
+@media (prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+body{padding:0}
+a{color:inherit}
+.wrap{max-width:1120px;margin:0 auto;padding:0 22px}
+.nav{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--bg) 84%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid color-mix(in srgb,var(--line) 70%,transparent)}
+.nav .wrap{display:flex;align-items:center;gap:22px;height:68px}
+.brand{display:flex;align-items:center;gap:10px;font-family:var(--serif);font-size:1.35rem;font-weight:600;text-decoration:none;letter-spacing:-.01em}
+.brand i{width:11px;height:11px;transform:rotate(45deg);background:var(--brass);display:block}
+.nav nav{margin-left:auto;display:flex;align-items:center;gap:6px}
+.nav nav a.lnk{padding:8px 14px;text-decoration:none;color:var(--muted);font-weight:600;font-size:.94rem;border-radius:999px}
+.nav nav a.lnk:hover{color:var(--text);background:var(--wash)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:12px 24px;border-radius:999px;font-weight:600;text-decoration:none;border:1px solid var(--accent);background:var(--accent);color:var(--accent-text);transition:transform .15s,box-shadow .15s,filter .15s;font-size:.98rem}
+.btn:hover{transform:translateY(-1px);box-shadow:0 10px 24px -10px var(--accent);filter:brightness(1.06)}
+.btn.alt{background:transparent;color:var(--text);border-color:var(--line)}
+.btn.alt:hover{background:var(--wash);box-shadow:none;border-color:var(--accent)}
+.btn.sm{padding:9px 18px;font-size:.9rem}
+.hero{position:relative;padding:84px 0 96px;overflow:hidden}
+.hero::before{content:"";position:absolute;inset:-20% -10% auto -10%;height:120%;background:radial-gradient(ellipse 55% 60% at 78% 30%,var(--wash),transparent 70%);z-index:-1}
+.hero .wrap{display:grid;grid-template-columns:1.1fr .9fr;gap:56px;align-items:center}
+.kicker{display:inline-flex;align-items:center;gap:10px;font-size:.8rem;letter-spacing:.18em;text-transform:uppercase;color:var(--brass);font-weight:600;margin-bottom:22px}
+.kicker::before{content:"";width:34px;height:1px;background:var(--brass)}
+.hero h1{font-size:clamp(2.7rem,6vw,4.7rem);line-height:1.03;letter-spacing:-.025em;font-weight:400;margin:0 0 24px}
+.hero h1 em{font-style:italic;color:var(--accent)}
+.hero p.lead{font-size:1.15rem;color:var(--muted);max-width:30em;margin:0 0 34px;line-height:1.65}
+.cta-row{display:flex;gap:12px;flex-wrap:wrap}
+.trust{margin-top:34px;display:flex;gap:22px;flex-wrap:wrap;color:var(--muted);font-size:.88rem}
+.trust span::before{content:"\2713";color:var(--brass);font-weight:700;margin-right:8px}
+.mock{position:relative;height:430px;max-width:430px;margin-left:auto;width:100%}
+.mock-card{position:absolute;inset:34px 0 0 22px;background:var(--surface);border-radius:26px;box-shadow:var(--shadow-lg);padding:26px;transform:rotate(2.2deg)}
+.mock-card.back{inset:12px 22px 22px 0;transform:rotate(-3.5deg);background:var(--wash);box-shadow:var(--shadow);padding:0}
+.mock-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px}
+.mock-head b{font-family:var(--serif);font-size:1.5rem;font-weight:500}
+.mock-head small,.mock small{color:var(--muted)}
+.mock-bar{height:4px;border-radius:2px;background:var(--line);margin:16px 0 6px;overflow:hidden}
+.mock-bar i{display:block;height:100%;background:var(--brass);border-radius:2px}
+.mock-items{margin-top:20px;display:grid;gap:12px}
+.mock-items div{display:flex;align-items:center;gap:14px;padding:10px;border:1px solid var(--line);border-radius:16px}
+.mock-items i{width:48px;height:48px;border-radius:12px;flex:none}
+.mock-items b{flex:1;font-size:.93rem;font-weight:600}
+.mock-items span{font-family:var(--serif);font-weight:600}
+.mock-items .done{opacity:.55}
+.mock-items .done span{font-size:.75rem;font-family:inherit;color:var(--accent);font-weight:600}
+.g1{background:linear-gradient(135deg,#c9d8cf,#7aa396)}
+.g2{background:linear-gradient(135deg,#ecdcbc,#c0a26a)}
+.g3{background:linear-gradient(135deg,#d6dbe6,#8d9bb8)}
+.mock-pill{position:absolute;right:-6px;bottom:6px;background:var(--text);color:var(--bg);border-radius:999px;padding:11px 20px;font-weight:600;font-size:.88rem;box-shadow:var(--shadow-lg)}
+section.block{padding:84px 0}
+section.tint{background:var(--wash)}
+.sec-head{max-width:640px;margin:0 0 44px}
+.sec-head h2{font-size:clamp(2rem,4vw,2.9rem);font-weight:400;letter-spacing:-.015em;line-height:1.1;margin:0 0 14px}
+.sec-head p{color:var(--muted);font-size:1.08rem;margin:0}
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:22px}
+.step{background:var(--surface);border-radius:22px;padding:30px 28px;box-shadow:var(--shadow)}
+.step .n{font-family:var(--serif);font-size:3rem;line-height:1;color:var(--brass);font-weight:400}
+.step h3{font-family:var(--serif);font-size:1.35rem;font-weight:600;margin:16px 0 8px}
+.step p{margin:0;color:var(--muted)}
+.find{display:grid;grid-template-columns:.9fr 1.1fr;gap:56px;align-items:start}
+.finder{background:var(--surface);border-radius:26px;box-shadow:var(--shadow-lg);padding:24px}
+.finder .search{max-width:none;width:100%}
+.finder .search input{padding:15px 18px 15px 46px;font-size:1.02rem}
+.finder .search svg{left:17px;width:18px;height:18px}
+#results{margin-top:14px;display:grid;gap:8px;min-height:140px;align-content:start}
+.res{display:flex;align-items:center;gap:14px;padding:14px 16px;border:1px solid var(--line);border-radius:16px;text-decoration:none;transition:.15s}
+.res:hover{border-color:var(--accent);transform:translateX(3px)}
+.res b{font-family:var(--serif);font-size:1.15rem;font-weight:600;display:block}
+.res small{color:var(--muted)}
+.res .go{margin-left:auto;color:var(--accent);font-weight:600;font-size:.9rem;white-space:nowrap}
+.res-note{color:var(--muted);text-align:center;padding:34px 10px;font-size:.95rem}
+.feats{display:grid;grid-template-columns:repeat(3,1fr);gap:34px 28px}
+.feat h3{font-family:var(--serif);font-size:1.25rem;font-weight:600;margin:0 0 6px;display:flex;align-items:center;gap:10px}
+.feat h3::before{content:"";width:8px;height:8px;transform:rotate(45deg);border:1px solid var(--brass);flex:none}
+.feat p{margin:0;color:var(--muted)}
+.band{padding:84px 0}
+.band .box{background:var(--accent);color:var(--accent-text);border-radius:32px;padding:64px 40px;text-align:center;position:relative;overflow:hidden}
+.band h2{font-size:clamp(2rem,4.4vw,3.2rem);font-weight:400;margin:0 0 14px;letter-spacing:-.015em}
+.band p{margin:0 auto 28px;max-width:30em;opacity:.85;font-size:1.08rem}
+.band .btn{background:var(--accent-text);color:var(--accent);border-color:var(--accent-text)}
+footer.site{border-top:1px solid var(--line);padding:34px 0 46px;color:var(--muted);font-size:.9rem}
+footer.site .wrap{display:flex;gap:18px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+footer.site a{text-decoration:none;margin-left:18px}
+footer.site a:hover{color:var(--text)}
+@media (max-width:880px){
+  .hero{padding:48px 0 64px}.hero .wrap,.find{grid-template-columns:1fr;gap:40px}
+  .mock{margin:0 auto;height:400px}.steps,.feats{grid-template-columns:1fr}
+  .nav nav a.lnk.hide-s{display:none}
+}
+/* log in / create account */
+.auth{min-height:100vh;display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr)}
+.auth-side{position:relative;background:var(--accent);color:var(--accent-text);padding:44px 52px;display:flex;flex-direction:column;overflow:hidden}
+.auth-side .brand{color:inherit}
+.auth-side .brand i{background:var(--accent-text)}
+.auth-side::after{content:"";position:absolute;right:-30px;bottom:-30px;width:300px;height:520px;opacity:.16;background:SPRIG_W center/contain no-repeat;transform:rotate(12deg)}
+.auth-side h2{font-family:var(--serif);font-weight:400;font-size:clamp(2rem,3.4vw,3rem);line-height:1.1;letter-spacing:-.015em;margin:auto 0 18px;max-width:11em;position:relative;z-index:1}
+.auth-side ul{list-style:none;padding:0;margin:0 0 auto;display:grid;gap:12px;opacity:.9;position:relative;z-index:1}
+.auth-side li::before{content:"\2713";margin-right:12px;font-weight:700}
+.auth-main{display:flex;align-items:center;justify-content:center;padding:44px 24px}
+.auth-card{width:100%;max-width:420px}
+.auth-card h1{font-size:2.3rem;font-weight:400;letter-spacing:-.015em;margin:0 0 8px}
+.auth-card .sub{color:var(--muted);margin:0 0 26px}
+.seg{display:inline-flex;background:var(--wash);border-radius:999px;padding:4px;margin-bottom:26px}
+.seg button{border:0;background:transparent;padding:9px 22px;border-radius:999px;font-weight:600;color:var(--muted)}
+.seg button[aria-selected=true]{background:var(--surface);color:var(--text);box-shadow:var(--shadow)}
+.auth-card form{display:grid;gap:2px}
+.auth-card label{margin:14px 0 6px}
+.auth-card .hint{font-size:.8rem;color:var(--muted);margin-top:6px}
+.auth-card .primary{width:100%;margin-top:22px;padding:15px}
+#aerr{min-height:1.4em;margin-top:14px;font-size:.92rem}
+.auth-foot{margin-top:22px;text-align:center;font-size:.9rem;color:var(--muted)}
+.auth-foot a{color:var(--accent);font-weight:600}
+@media (max-width:860px){.auth{grid-template-columns:1fr}.auth-side{display:none}}
+.lost{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:24px}
+.lost h1{font-size:clamp(2.4rem,6vw,4rem);font-weight:400;margin:18px 0 10px}
+.lost p{color:var(--muted);margin:0 0 26px}
+""".replace("SPRIG_W", _sprig("%23ffffff"))
+
+_FAV = ('<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E'
+        '%3Crect x=%279%27 y=%279%27 width=%2714%27 height=%2714%27 transform=%27rotate(45 16 16)%27 fill=%27%23a98a52%27/%3E%3C/svg%3E">')
+
+LANDING_PAGE = r'''<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="wedding-registry" content="site">
+<meta name="description" content="Create a beautiful wedding gift registry from any shop, or find a couple's registry.">
+<title>__BRAND__ | Wedding gift registry</title>
+__FAV__
+<style>
+/*BASE*/
+</style></head>
+<body>
+<header class="nav"><div class="wrap">
+<a class="brand" href="/"><i></i>__BRAND__</a>
+<nav>
+<a class="lnk hide-s" href="#how">How it works</a>
+<a class="lnk hide-s" href="#find">Find a registry</a>
+<a class="lnk" id="nav-login" href="/login">Log in</a>
+<a class="btn sm" id="nav-create" href="/signup">Create a registry</a>
+</nav></div></header>
+
+<main>
+<section class="hero"><div class="wrap">
+<div>
+<div class="kicker">Wedding gift registry</div>
+<h1>Gifts for the life you&rsquo;re <em>building</em> together.</h1>
+<p class="lead">Add gifts from any shop in seconds, share one beautiful link, and see exactly who gave what, with their kind words, in one place.</p>
+<div class="cta-row">
+<a class="btn" id="hero-create" href="/signup">Create your registry</a>
+<a class="btn alt" href="#find">Find a registry</a>
+</div>
+<div class="trust"><span>Free to set up</span><span>Works with any online shop</span><span>Guests need no account</span></div>
+</div>
+<div class="mock" aria-hidden="true">
+<div class="mock-card back"></div>
+<div class="mock-card">
+<div class="mock-head"><b>Thandi &amp; Sipho</b><small>12 June 2027</small></div>
+<div class="mock-bar"><i style="width:38%"></i></div><small>3 of 8 gifts chosen</small>
+<div class="mock-items">
+<div><i class="g1"></i><b>Cast-iron casserole</b><span>R 2 450</span></div>
+<div><i class="g2"></i><b>Linen duvet set</b><span>R 1 899</span></div>
+<div class="done"><i class="g3"></i><b>Espresso machine</b><span>Chosen</span></div>
+</div></div>
+<div class="mock-pill">Sample registry</div>
+</div>
+</div></section>
+
+<section class="block tint" id="how"><div class="wrap">
+<div class="sec-head"><h2>From first link to thank-you list, in three steps.</h2><p>No spreadsheets, no store lock-in, nothing for your guests to sign up for.</p></div>
+<div class="steps">
+<div class="step"><div class="n">01</div><h3>Add what you love</h3><p>Paste a product link, drag a product in, or use the browser extension. Pictures and prices are picked up for you.</p></div>
+<div class="step"><div class="n">02</div><h3>Share your link</h3><p>Send guests your registry link. They browse, add gifts to a cart and check out in a minute.</p></div>
+<div class="step"><div class="n">03</div><h3>See every gift</h3><p>Each gift is marked as chosen so nobody doubles up, and every order arrives with the guest&rsquo;s message.</p></div>
+</div></div></section>
+
+<section class="block" id="find"><div class="wrap find">
+<div class="sec-head" style="margin:0"><h2>Looking for a couple&rsquo;s registry?</h2><p>Search by the names on the invitation. If a couple has chosen to be listed, you&rsquo;ll find them here. Otherwise, ask them for their link.</p></div>
+<div class="finder">
+<div class="search"><svg viewBox="0 0 24 24" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg><input id="q" type="search" placeholder="Search names, e.g. Thandi" aria-label="Search for a registry" autocomplete="off"></div>
+<div id="results" role="status"><div class="res-note">Type at least two letters to search.</div></div>
+</div></div></section>
+
+<section class="block tint"><div class="wrap">
+<div class="sec-head"><h2>Everything a registry should be.</h2></div>
+<div class="feats">
+<div class="feat"><h3>Any shop, anywhere</h3><p>Not tied to one store. Add gifts from Takealot, Amazon or any shop with a product page.</p></div>
+<div class="feat"><h3>No duplicate gifts</h3><p>Once a gift is bought it is marked as chosen straight away, so nothing arrives twice.</p></div>
+<div class="feat"><h3>Messages included</h3><p>Guests leave a note with their gift, and you can download every order as a spreadsheet.</p></div>
+<div class="feat"><h3>Beautiful on phones</h3><p>Guests are mostly on their phones. The registry looks and feels right on any screen.</p></div>
+<div class="feat"><h3>Yours alone</h3><p>Your registry lives behind your own login. Only you can add, edit or see orders.</p></div>
+<div class="feat"><h3>Share it your way</h3><p>One clean link for the invitation, the group chat or a QR code at the venue.</p></div>
+</div></div></section>
+
+<section class="band"><div class="wrap"><div class="box">
+<h2>Start your registry today.</h2>
+<p>It takes about two minutes to set up. Add your first gift before the kettle boils.</p>
+<a class="btn" href="/signup">Create your registry</a>
+</div></div></section>
+</main>
+
+<footer class="site"><div class="wrap">
+<span>&copy; <span id="yr"></span> __BRAND__</span>
+<span><a href="#find">Find a registry</a><a href="/login">Log in</a><a href="/signup">Create a registry</a></span>
+</div></footer>
+
+<script>
+const $=id=>document.getElementById(id);
+$('yr').textContent=new Date().getFullYear();
+fetch('/api/me').then(r=>r.json()).then(d=>{
+  if(!d.email)return;
+  $('nav-login').textContent='Dashboard';$('nav-login').href='/admin';
+  $('nav-create').hidden=true;
+  $('hero-create').textContent='Go to your dashboard';$('hero-create').href='/admin';
+}).catch(()=>{});
+function el(t,c,x){const n=document.createElement(t);if(c)n.className=c;if(x!==undefined)n.textContent=x;return n}
+function fmt(d){try{return new Date(d+'T00:00:00').toLocaleDateString(undefined,{day:'numeric',month:'long',year:'numeric'})}catch(e){return ''}}
+let timer,seq=0;
+function note(t){const b=$('results');b.textContent='';b.appendChild(el('div','res-note',t))}
+async function search(){
+  const q=$('q').value.trim();
+  if(q.replace(/\s/g,'').length<2){note('Type at least two letters to search.');return}
+  const my=++seq;
+  let d;
+  try{d=await (await fetch('/api/find?q='+encodeURIComponent(q))).json()}catch(e){note('Search is unavailable right now.');return}
+  if(my!==seq)return;
+  if(d.error){note(d.error);return}
+  if(!d.results.length){note('No registries found for \u201c'+q+'\u201d. Check the spelling, or ask the couple for their link.');return}
+  const b=$('results');b.textContent='';
+  for(const r of d.results){
+    const a=el('a','res');a.href='/r/'+encodeURIComponent(r.slug);
+    const t=el('div');t.appendChild(el('b','',r.names));
+    t.appendChild(el('small','',[r.date?fmt(r.date):'',r.count+(r.count===1?' gift':' gifts')].filter(Boolean).join(' \u00b7 ')));
+    a.append(t,el('span','go','View registry \u2192'));b.appendChild(a);
+  }
+}
+$('q').addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(search,250)});
+</script></body></html>
+'''
+
+AUTH_PAGE = r'''<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="wedding-registry" content="site">
+<title>Log in | __BRAND__</title>
+__FAV__
+<style>
+/*BASE*/
+</style></head>
+<body>
+<div class="auth">
+<aside class="auth-side">
+<a class="brand" href="/"><i></i>__BRAND__</a>
+<h2>Everything your guests need to give well.</h2>
+<ul><li>Add gifts from any shop in seconds</li><li>See every gift and message in one place</li><li>One private login, just for you</li></ul>
+</aside>
+<main class="auth-main"><div class="auth-card">
+<div class="seg" role="tablist"><button type="button" role="tab" id="t-login">Log in</button><button type="button" role="tab" id="t-signup">Create registry</button></div>
+<h1 id="h">Welcome back</h1>
+<p class="sub" id="sub">Log in to manage your registry.</p>
+
+<form id="f-login" autocomplete="on">
+<label for="l-email">Email</label><input class="field" id="l-email" type="email" required autocomplete="email" maxlength="120">
+<label for="l-pw">Password</label><input class="field" id="l-pw" type="password" required autocomplete="current-password" maxlength="200">
+<button class="primary" type="submit" id="l-go">Log in</button>
+</form>
+
+<form id="f-signup" autocomplete="on" hidden>
+<label for="s-names">Your names</label><input class="field" id="s-names" required maxlength="80" placeholder="Thandi &amp; Sipho" autocomplete="off">
+<label for="s-date">Wedding date <span style="opacity:.7">(optional)</span></label><input class="field" id="s-date" type="date">
+<label for="s-email">Email</label><input class="field" id="s-email" type="email" required autocomplete="email" maxlength="120">
+<label for="s-pw">Password</label><input class="field" id="s-pw" type="password" required minlength="8" autocomplete="new-password" maxlength="200">
+<div class="hint">At least 8 characters.</div>
+<button class="primary" type="submit" id="s-go">Create my registry</button>
+</form>
+
+<div class="error" id="aerr" role="alert"></div>
+<div class="auth-foot" id="foot"></div>
+</div></main>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+let mode='login';
+function setMode(m,push){
+  mode=m;
+  $('f-login').hidden=m!=='login';$('f-signup').hidden=m!=='signup';
+  $('t-login').setAttribute('aria-selected',m==='login');$('t-signup').setAttribute('aria-selected',m==='signup');
+  $('h').textContent=m==='login'?'Welcome back':'Create your registry';
+  $('sub').textContent=m==='login'?'Log in to manage your registry.':'Set up in about two minutes. Free.';
+  document.title=(m==='login'?'Log in':'Create a registry')+' | __BRAND__';
+  $('aerr').textContent='';
+  $('foot').innerHTML=m==='login'?'Looking for someone else\u2019s registry? <a href="/#find">Find a registry</a>':'Already have a registry? <a href="/login" id="sw">Log in</a>';
+  if(push)history.replaceState(null,'',m==='login'?'/login':'/signup');
+  const sw=$('sw');if(sw)sw.onclick=e=>{e.preventDefault();setMode('login',true)};
+  setTimeout(()=>(m==='login'?$('l-email'):$('s-names')).focus(),0);
+}
+$('t-login').onclick=()=>setMode('login',true);
+$('t-signup').onclick=()=>setMode('signup',true);
+async function send(path,body,btn,label){
+  btn.disabled=true;btn.textContent='One moment\u2026';$('aerr').textContent='';
+  try{
+    const r=await fetch(path,{method:'POST',headers:{'X-Registry':'1','Content-Type':'application/json'},body:JSON.stringify(body)});
+    const d=await r.json();
+    if(d.error){$('aerr').textContent=d.error;btn.disabled=false;btn.textContent=label;return}
+    location.href='/admin';
+  }catch(e){$('aerr').textContent='Something went wrong. Please try again.';btn.disabled=false;btn.textContent=label}
+}
+$('f-login').addEventListener('submit',e=>{e.preventDefault();send('/api/login',{email:$('l-email').value,password:$('l-pw').value},$('l-go'),'Log in')});
+$('f-signup').addEventListener('submit',e=>{e.preventDefault();send('/api/signup',{names:$('s-names').value,date:$('s-date').value,email:$('s-email').value,password:$('s-pw').value},$('s-go'),'Create my registry')});
+setMode(location.pathname==='/signup'?'signup':'login',false);
+</script></body></html>
+'''
+
+NOTFOUND_PAGE = r'''<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="wedding-registry" content="site">
+<title>Not found | __BRAND__</title>
+__FAV__
+<style>
+/*BASE*/
+</style></head>
+<body><div class="lost">
+<a class="brand" href="/"><i></i>__BRAND__</a>
+<h1>We couldn&rsquo;t find that page.</h1>
+<p>The registry link may be mistyped, or the couple may have changed it.</p>
+<div class="cta-row"><a class="btn" href="/#find">Find a registry</a><a class="btn alt" href="/">Back to home</a></div>
+</div></body></html>
+'''
+
+
+def _site(page, js=""):
+    page = page.replace("/*BASE*/", BASE_CSS).replace("__FAV__", _FAV)
+    return _theme(page.replace("</body></html>", "<script></script></body></html>") if "</script></body></html>" not in page else page, SITE_CSS, js)
+
+
+LANDING_PAGE = _site(LANDING_PAGE)
+AUTH_PAGE = _site(AUTH_PAGE)
+NOTFOUND_PAGE = _site(NOTFOUND_PAGE)
+for _n in ("ADMIN_PAGE", "GUEST_PAGE", "LANDING_PAGE", "AUTH_PAGE", "NOTFOUND_PAGE"):
+    globals()[_n] = globals()[_n].replace("__BRAND__", BRAND).replace("__FAV__", _FAV)
+
+
+# Premium Evermore presentation layer. This deliberately changes CSS only.
+PREMIUM_CSS = r"""
+/* -----------------------------------------------------------------------
+   EVERMORE PREMIUM VISUAL SYSTEM
+   Presentation-only overrides. No registry, account, cart or payment logic
+   is changed by this stylesheet.
+   ----------------------------------------------------------------------- */
+:root{
+  --bg:#f7f6f1;
+  --surface:#fffefa;
+  --text:#20332c;
+  --muted:#718078;
+  --line:#e5e5dc;
+  --accent:#294f42;
+  --accent-text:#fffefa;
+  --brass:#b0925d;
+  --wash:#edf0e9;
+  --shadow:0 2px 8px rgba(32,51,44,.045),0 14px 34px -22px rgba(32,51,44,.20);
+  --shadow-lg:0 5px 16px rgba(32,51,44,.07),0 28px 64px -28px rgba(32,51,44,.28);
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --bg:#f7f6f1;--surface:#fffefa;--text:#20332c;--muted:#718078;
+    --line:#e5e5dc;--accent:#294f42;--accent-text:#fffefa;
+    --brass:#b0925d;--wash:#edf0e9;
+    --shadow:0 2px 8px rgba(32,51,44,.045),0 14px 34px -22px rgba(32,51,44,.20);
+    --shadow-lg:0 5px 16px rgba(32,51,44,.07),0 28px 64px -28px rgba(32,51,44,.28);
+  }
+}
+html{scroll-behavior:smooth}
+body{
+  background:var(--bg);color:var(--text);
+  font-family:Inter,"Avenir Next",Avenir,"Segoe UI",sans-serif;
+  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
+  letter-spacing:0;line-height:1.55;
+}
+h1,h2,h3,.price,.qv-price,.total,.mock-head b,.mock-items span,.step .n{
+  font-family:"Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;
+}
+::selection{background:#dce6dc;color:#20332c}
+:focus-visible{outline:2px solid var(--brass);outline-offset:3px}
+.primary,.btn{
+  background:var(--accent);color:var(--accent-text);border-color:var(--accent);
+  border-radius:7px;box-shadow:0 5px 14px -10px rgba(32,51,44,.65);
+  font-weight:650;letter-spacing:.01em;
+}
+.primary:hover:not(:disabled),.btn:hover{
+  transform:translateY(-1px);filter:none;
+  box-shadow:0 10px 22px -12px rgba(32,51,44,.75);
+}
+.ghost,.field,input,textarea,select{border-radius:7px}
+.field,input,textarea,select{
+  border-color:var(--line);background:var(--surface);color:var(--text);
+}
+.field:focus,input:focus,textarea:focus,select:focus{
+  outline:none;border-color:var(--accent);
+  box-shadow:0 0 0 3px rgba(41,79,66,.10);
+}
+.card,.gift,.step,.finder,.order,.stat,.mock-card{
+  border:1px solid var(--line);box-shadow:var(--shadow);
+}
+.card,.gift{border-radius:10px}
+.card:hover,.gift:hover{transform:translateY(-2px);box-shadow:var(--shadow-lg)}
+.pic,.media,.qv-media{background:#f1f0e9}
+.price,.qv-price{color:var(--text);font-weight:600}
+.site,.meta,.muted,.site small{color:var(--muted)}
+
+/* Marketing / home page */
+.nav{
+  background:rgba(247,246,241,.94);
+  border-bottom:1px solid rgba(229,229,220,.9);
+  backdrop-filter:blur(16px);
+}
+.nav .wrap{height:76px}
+.brand{font-size:1.55rem;letter-spacing:-.035em}
+.brand i{width:10px;height:10px;background:var(--brass)}
+.nav nav a.lnk{font-size:.88rem;font-weight:600}
+.btn{padding:13px 25px}
+.btn.sm{padding:10px 18px}
+.hero{
+  padding:100px 0 108px;
+  background:
+    radial-gradient(ellipse 42% 62% at 82% 35%,rgba(211,220,207,.48),transparent 72%),
+    linear-gradient(180deg,#f7f6f1 0%,#f4f3ed 100%);
+}
+.hero::before{display:none}
+.hero .wrap{gap:72px}
+.kicker{font-size:.72rem;letter-spacing:.2em;color:var(--brass);margin-bottom:25px}
+.hero h1{
+  max-width:650px;font-size:clamp(3.2rem,6.1vw,5.35rem);
+  line-height:.99;letter-spacing:-.045em;margin-bottom:25px;
+}
+.hero h1 em{color:var(--accent)}
+.hero p.lead{font-size:1.08rem;line-height:1.8;max-width:34em;color:#69776f}
+.cta-row{gap:14px}
+.btn.alt{background:transparent;border-color:#cfd6cf;color:var(--text)}
+.trust{gap:18px 25px;font-size:.82rem;margin-top:30px}
+.trust span::before{color:var(--brass)}
+.mock{height:455px;max-width:460px}
+.mock-card{
+  border-radius:12px;background:var(--surface);
+  padding:30px;transform:rotate(1.2deg);
+}
+.mock-card.back{background:#e9ede5;border:1px solid #e1e6dd}
+.mock-head b{font-size:1.65rem;letter-spacing:-.025em}
+.mock-items{gap:10px}
+.mock-items div{border-radius:8px;background:#fffefa;padding:11px}
+.mock-items i{border-radius:7px}
+.mock-pill{background:var(--accent);border-radius:5px;letter-spacing:.02em}
+section.block{padding:100px 0}
+section.tint{background:#eff0e9}
+.sec-head{max-width:700px;margin-bottom:48px}
+.sec-head h2{font-size:clamp(2.25rem,4vw,3.25rem);letter-spacing:-.035em;line-height:1.08}
+.sec-head p{font-size:1rem;line-height:1.75}
+.steps{gap:18px}
+.step{border-radius:10px;padding:32px 30px;background:var(--surface)}
+.step .n{font-size:2.65rem;color:var(--brass)}
+.step h3{font-size:1.45rem;letter-spacing:-.02em}
+.step p,.feat p{font-size:.94rem;line-height:1.75}
+.find{gap:70px}
+.finder{border-radius:10px;padding:25px;background:var(--surface)}
+.finder .search input{border-radius:7px}
+.res{border-radius:7px;padding:15px 16px}
+.res:hover{transform:translateY(-1px);background:#fbfbf7}
+.res b{font-size:1.18rem}
+.feats{gap:42px 36px}
+.feat h3{font-size:1.3rem}
+.feat h3::before{border-radius:1px}
+.band{padding:90px 0}
+.band .box{
+  border-radius:12px;padding:76px 35px;
+  background:linear-gradient(125deg,#294f42,#1f4036);
+}
+.band h2{font-size:clamp(2.4rem,4.5vw,3.6rem);letter-spacing:-.035em}
+.band p{line-height:1.75}
+.band .btn{border-radius:7px}
+footer.site{padding:36px 0 48px}
+footer.site a{font-size:.86rem}
+
+/* Guest registry */
+.top{
+  background:rgba(247,246,241,.96);
+  border-bottom:1px solid var(--line);
+  backdrop-filter:blur(16px);
+}
+.top .wrap{height:68px}
+.mark{font-size:1.35rem;color:var(--text);letter-spacing:-.025em}
+.mark i{width:9px;height:9px}
+.cartbtn{border-radius:7px;padding:9px 15px;background:var(--surface)}
+.hero{padding:64px 0 42px}
+.hero h1{
+  font-size:clamp(2.55rem,5vw,4rem);
+  line-height:1.04;letter-spacing:-.04em;
+}
+.hero p{font-size:1.08rem;line-height:1.75;max-width:560px}
+.when{font-size:.7rem;letter-spacing:.24em;color:var(--brass)}
+.prog{max-width:300px;margin-top:25px}
+.prog .track{height:4px;background:#e4e5dc}
+.prog .track i{background:var(--brass)}
+.prog small{font-family:inherit;font-style:normal;font-size:.78rem;letter-spacing:.02em}
+.toolbar{padding:16px 0;margin-bottom:12px}
+.pill,.tr select,.search input{border-radius:7px}
+.pill{background:var(--surface);padding:8px 13px}
+.grid{gap:22px}
+.gift{
+  border-radius:9px;background:var(--surface);
+  overflow:hidden;box-shadow:0 2px 10px rgba(32,51,44,.04);
+}
+.gift:hover{transform:translateY(-3px)}
+.media{aspect-ratio:1.08/1;background:#f3f2ec}
+.pic img{padding:18px}
+.gb{padding:15px 16px 17px;gap:5px}
+.name{font-size:.94rem;line-height:1.42;font-weight:620}
+.price{font-size:1.22rem;margin-top:3px}
+.qa{width:38px;height:38px;border-radius:7px;background:var(--surface)}
+.tag{border-radius:4px;background:var(--accent);font-size:.68rem;letter-spacing:.06em;text-transform:uppercase}
+.gift.incart{box-shadow:0 0 0 2px var(--accent),var(--shadow)}
+.gift.gone{background:#f2f1eb}
+.cartbar{
+  border-radius:8px;background:var(--accent);padding:16px 22px;
+  box-shadow:0 12px 35px -16px rgba(32,51,44,.65);
+}
+#qv{border-radius:12px}
+.qv{padding:24px}
+.qv-media{border-radius:8px}
+.qv-info h2{font-size:1.8rem;letter-spacing:-.025em}
+.qv-price{font-size:1.9rem}
+.close{border-radius:7px}
+#dlg{border-radius:12px 0 0 12px}
+#dlg .dlg{padding:32px 28px}
+.dlg h2{font-size:1.85rem;letter-spacing:-.03em}
+.steps2 li::before{height:4px}
+.line img,.line .ph{border-radius:7px}
+.total{font-size:1.55rem}
+.notice{border-radius:7px}
+.done .tick{background:var(--accent);border-radius:50%}
+
+/* Couple dashboard */
+body:has(#panel-items){background:#f5f5ef}
+body:has(#panel-items) main{max-width:1120px}
+body:has(#panel-items) .top{margin-bottom:42px;padding:13px 22px}
+body:has(#panel-items) .top b{font-size:1.35rem;letter-spacing:-.03em}
+body:has(#panel-items) header{
+  text-align:left;max-width:760px;margin:0 auto 34px;padding:12px 0 0;
+}
+body:has(#panel-items) #title{
+  text-align:left;font-size:clamp(2.2rem,4vw,3.15rem);
+  letter-spacing:-.04em;border:0;padding:0 0 8px;
+}
+body:has(#panel-items) #message{
+  display:block;text-align:left;max-width:620px;font-size:1rem;
+  line-height:1.65;padding:8px 0;
+}
+body:has(#panel-items) .meta-row{
+  display:flex;gap:18px;flex-wrap:wrap;align-items:center;
+  color:var(--muted);font-size:.84rem;margin-top:18px;
+}
+body:has(#panel-items) .stats{
+  max-width:760px;margin:0 auto 34px;gap:14px;
+}
+body:has(#panel-items) .stat{
+  border-radius:9px;padding:19px 20px;background:var(--surface);
+}
+body:has(#panel-items) .stat b{font-family:Georgia,serif;font-size:1.8rem;font-weight:500}
+body:has(#panel-items) .stat span{font-size:.78rem;letter-spacing:.025em}
+body:has(#panel-items) .tabs{max-width:760px;margin:0 auto 22px}
+body:has(#panel-items) .tab{padding:12px 18px;font-size:.9rem}
+body:has(#panel-items) .tab[aria-selected=true]{border-bottom-color:var(--brass);color:var(--accent)}
+body:has(#panel-items) #panel-items,body:has(#panel-items) #panel-orders{max-width:1000px;margin:0 auto}
+body:has(#panel-items) .shopbar{
+  max-width:100%;padding:17px 18px;background:var(--surface);
+  border:1px solid var(--line);border-radius:9px;margin:0 0 14px;
+}
+body:has(#panel-items) #add{
+  max-width:100%;padding:16px;background:var(--surface);
+  border:1px solid var(--line);border-radius:9px;margin:0 0 10px;
+}
+body:has(#panel-items) #add .field{min-height:46px}
+body:has(#panel-items) #status{text-align:left;max-width:100%;margin:10px 0 16px}
+body:has(#panel-items) .drophint{
+  max-width:100%;border:1px dashed #c9d2c8;border-radius:9px;
+  padding:15px 18px;text-align:left;background:#f0f2ec;
+}
+body:has(#panel-items) .grid{grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:18px}
+body:has(#panel-items) .card{border-radius:9px;background:var(--surface)}
+body:has(#panel-items) .pic{aspect-ratio:1.15/1}
+body:has(#panel-items) .body{padding:15px 16px 17px}
+body:has(#panel-items) .actions{gap:7px}
+body:has(#panel-items) .actions button{border-radius:6px;padding:7px 10px}
+body:has(#panel-items) .order{border-radius:9px;padding:19px 20px}
+body:has(#panel-items) .onboard{
+  max-width:760px;margin:0 auto 24px;padding:18px 20px;
+  background:#edf0e9;border:1px solid #dfe5dc;border-radius:9px;
+}
+body:has(#panel-items) .onboard b{font-family:Georgia,serif;font-size:1.2rem}
+body:has(#panel-items) .onboard ul{display:flex;gap:12px 24px;flex-wrap:wrap}
+body:has(#panel-items) .share input{border-radius:6px}
+body:has(#panel-items) .chip{border-radius:6px}
+body:has(#panel-items) dialog{border-radius:12px}
+body:has(#panel-items) .dlg{padding:28px}
+
+/* Account pages */
+.auth{background:var(--surface)}
+.auth-side{
+  background:linear-gradient(150deg,#294f42,#1d3e34);
+  padding:52px clamp(30px,5vw,76px);
+}
+.auth-side h2{font-size:clamp(2.3rem,3.6vw,3.6rem);letter-spacing:-.04em}
+.auth-main{padding:56px 28px}
+.auth-card{max-width:440px}
+.auth-card h1{font-size:2.65rem;letter-spacing:-.04em}
+.auth-card .sub{font-size:.96rem;line-height:1.7}
+.seg{border-radius:7px;background:#eff0e9}
+.seg button{border-radius:5px}
+.auth-card label{font-weight:600;color:#53645b}
+.auth-card .primary{border-radius:7px}
+.auth-foot{line-height:1.7}
+.lost .brand{font-size:1.6rem}
+.lost h1{letter-spacing:-.04em}
+.lost .btn{margin:4px}
+
+/* Responsive refinements */
+@media(max-width:880px){
+  .hero{padding:64px 0 72px}
+  section.block{padding:72px 0}
+  .hero .wrap{gap:38px}
+  .mock{height:410px}
+}
+@media(max-width:640px){
+  .nav .wrap{height:64px;padding:0 16px}
+  .brand{font-size:1.35rem}
+  .hero{padding:44px 0 54px}
+  .hero h1{font-size:clamp(2.6rem,11vw,3.5rem)}
+  .hero p.lead{font-size:1rem}
+  .mock{height:365px;max-width:360px}
+  .mock-card{padding:20px}
+  section.block{padding:64px 0}
+  .sec-head{margin-bottom:30px}
+  .steps{gap:12px}
+  .step{padding:24px}
+  .find{gap:28px}
+  .band{padding:56px 0}
+  .band .box{padding:48px 22px}
+  .top .wrap{height:60px}
+  .hero{padding-top:36px}
+  .grid{gap:12px}
+  .media{aspect-ratio:1/1}
+  .gb{padding:11px 12px 13px}
+  .name{font-size:.86rem}
+  .price{font-size:1.08rem}
+  body:has(#panel-items) .top{margin:0 -16px 28px;padding:10px 14px}
+  body:has(#panel-items) header{padding-top:4px}
+  body:has(#panel-items) .stats{grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+  body:has(#panel-items) .stat{padding:12px 10px}
+  body:has(#panel-items) .stat b{font-size:1.3rem}
+  body:has(#panel-items) .stat span{font-size:.7rem}
+  body:has(#panel-items) #add{flex-wrap:wrap}
+  body:has(#panel-items) #add .field{flex-basis:100%}
+  body:has(#panel-items) .shopbar{align-items:stretch}
+}
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{scroll-behavior:auto!important;transition:none!important;animation:none!important}
+}
+"""
+for _page_name in ("ADMIN_PAGE", "GUEST_PAGE", "LANDING_PAGE", "AUTH_PAGE", "NOTFOUND_PAGE"):
+    globals()[_page_name] = globals()[_page_name].replace(
+        "</style></head>", PREMIUM_CSS + "</style></head>", 1
+    )
+
+
+
+# ---------------------------------------------------------------------------
+# Server
+# ---------------------------------------------------------------------------
+
+# ---------------------------------------------------------------------------
+# Browser extension (Chrome / Edge / Brave). The app serves it as /extension.zip
+# ---------------------------------------------------------------------------
+
+EXT_MANIFEST = """{
+  "manifest_version": 3,
+  "name": "Add to Wedding Registry",
+  "version": "1.2",
+  "permissions": ["activeTab", "bookmarks"],
+  "description": "Adds an Add to registry button to shop websites and sends the product to your wedding registry app.",
+  "host_permissions": ["__BASE__/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "Add this page to your wedding registry", "default_popup": "popup.html" },
+  "content_scripts": [
+    { "matches": ["http://*/*", "https://*/*"], "js": ["content.js"], "run_at": "document_idle" }
+  ]
+}
+"""
+
+EXT_BACKGROUND = r"""var BASE = '__BASE__';
+var TOKEN = '__TOKEN__';
+var BOOKMARKLET = __BOOKMARKLET__;
+
+function addBookmark(send) {
+  chrome.bookmarks.getTree(function (tree) {
+    var bar = tree && tree[0] && tree[0].children && tree[0].children[0];
+    if (chrome.runtime.lastError || !bar) { send({ error: 'Could not read your bookmarks.' }); return; }
+    chrome.bookmarks.search({ title: 'Add to registry' }, function (found) {
+      var same = (found || []).filter(function (b) { return b.url === BOOKMARKLET; });
+      if (same.length) { send({ ok: true, existed: true }); return; }
+      chrome.bookmarks.create({ parentId: bar.id, title: 'Add to registry', url: BOOKMARKLET }, function () {
+        if (chrome.runtime.lastError) send({ error: chrome.runtime.lastError.message });
+        else send({ ok: true });
+      });
+    });
+  });
+}
+
+function call(path, body) {
+  return fetch(BASE + path, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'Content-Type': 'application/json', 'X-Registry': '1', 'Authorization': 'Bearer ' + TOKEN },
+    body: body ? JSON.stringify(body) : undefined
+  }).then(function (r) { return r.json(); })
+    .catch(function () { return { error: "Can't reach your registry app. Is it running?", offline: true }; });
+}
+
+chrome.runtime.onMessage.addListener(function (msg, sender, send) {
+  if (msg.type === 'ping') {
+    call('/api/ping').then(function (r) { send({ ok: !!r.ok }); });
+    return true;
+  }
+  if (msg.type === 'bookmark') {
+    addBookmark(send);
+    return true;
+  }
+  if (msg.type === 'preview') {
+    call('/api/preview', { url: msg.url }).then(send);
+    return true;
+  }
+  if (msg.type === 'add') {
+    call('/api/add', { url: msg.url }).then(send);
+    return true;
+  }
+});
+"""
+
+EXT_CONTENT = r"""(function () {
+  var meta = document.querySelector('meta[name="wedding-registry"]');
+  if (meta) {
+    var own = location.origin === '__BASE__';
+    if (meta.content === 'admin' && own) {
+      document.documentElement.dataset.wrExtension = '1';
+      window.addEventListener('message', function (e) {
+        if (e.source !== window || !e.data || e.data.wrRequest !== 'bookmark') return;
+        chrome.runtime.sendMessage({ type: 'bookmark' }, function (r) {
+          var result = (chrome.runtime.lastError || !r) ? { error: 'The extension did not answer.' } : r;
+          window.postMessage({ wrResponse: 'bookmark', result: result }, location.origin);
+        });
+      });
+    }
+    return;
+  }
+  if (window.top !== window || window.__wrLoaded) return;
+  window.__wrLoaded = true;
+
+  var ACCENT = '#7b3f6e';
+  var FONT = '600 14px/1.2 system-ui, -apple-system, Segoe UI, Roboto, sans-serif';
+
+  function normalize(h) {
+    try {
+      var u = new URL(h);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+      if (/\.(jpe?g|png|gif|webp|avif|svg)$/i.test(u.pathname)) return null;
+      u.hash = '';
+      if (/PLID\d+/i.test(u.pathname)) u.search = '';
+      return u.href;
+    } catch (e) { return null; }
+  }
+  function isProduct(h) {
+    try {
+      var p = new URL(h).pathname;
+      return /PLID\d+/i.test(p) || /\/(dp|product|products|p|item|items)\//i.test(p);
+    } catch (e) { return false; }
+  }
+  function send(msg) {
+    return new Promise(function (resolve) {
+      try {
+        chrome.runtime.sendMessage(msg, function (r) {
+          if (chrome.runtime.lastError || !r) resolve({ error: "Can't reach your registry app. Is it running?" });
+          else resolve(r);
+        });
+      } catch (e) { resolve({ error: 'The extension was updated. Please refresh this page.' }); }
+    });
+  }
+  function style(el, s) { Object.assign(el.style, s); return el; }
+
+  var built = false, checking = false;
+
+  function build() {
+    built = true;
+    var host = document.createElement('div');
+    host.style.cssText = 'all:initial;position:fixed;top:0;left:0;width:0;height:0;z-index:2147483647;';
+    var root = host.attachShadow({ mode: 'open' });
+
+    var pill = style(document.createElement('button'), {
+      position: 'fixed', right: '20px', bottom: '20px', padding: '11px 16px', border: '0',
+      borderRadius: '999px', background: ACCENT, color: '#fff', font: FONT, cursor: 'pointer',
+      boxShadow: '0 6px 22px rgba(0,0,0,.3)'
+    });
+    var toastEl = style(document.createElement('div'), {
+      position: 'fixed', right: '20px', bottom: '70px', maxWidth: '300px', padding: '10px 14px',
+      borderRadius: '10px', color: '#fff', font: FONT, display: 'none', boxShadow: '0 6px 22px rgba(0,0,0,.3)'
+    });
+    var hb = style(document.createElement('button'), {
+      position: 'fixed', padding: '7px 11px', border: '0', borderRadius: '8px', background: ACCENT,
+      color: '#fff', font: FONT, cursor: 'pointer', display: 'none', boxShadow: '0 4px 14px rgba(0,0,0,.35)'
+    });
+    hb.textContent = '+ Registry';
+    root.appendChild(pill); root.appendChild(toastEl); root.appendChild(hb);
+    document.documentElement.appendChild(host);
+
+    var toastTimer;
+    function toast(msg, bad) {
+      toastEl.textContent = msg;
+      toastEl.style.background = bad ? '#a63a2b' : '#1f6f4a';
+      toastEl.style.display = 'block';
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(function () { toastEl.style.display = 'none'; }, 4500);
+    }
+    function label() { return isProduct(location.href) ? '+ Add this item to registry' : '+ Add this page to registry'; }
+    function hbLabel() { return '+ Registry'; }
+    function add(url, btn, idle) {
+      if (!url) { toast('This link cannot be added.', true); return; }
+      if (btn.dataset.hold) return;
+      btn.dataset.hold = '1';
+      btn.textContent = 'Adding\u2026';
+      send({ type: 'add', url: url }).then(function (r) {
+        if (r.error) {
+          delete btn.dataset.hold; btn.textContent = idle(); toast(r.error, true);
+        } else {
+          btn.textContent = 'Added \u2713'; toast('Added to your registry.', false);
+          setTimeout(function () { delete btn.dataset.hold; btn.textContent = idle(); }, 1800);
+        }
+      });
+    }
+
+    pill.textContent = label();
+    setInterval(function () { if (!pill.dataset.hold) pill.textContent = label(); }, 1000);
+    pill.addEventListener('click', function () { add(normalize(location.href), pill, label); });
+
+    var hoverLink = null, hideTimer = null;
+    function hide() { hb.style.display = 'none'; hoverLink = null; }
+    function showFor(a) {
+      var r = a.getBoundingClientRect();
+      if (r.width < 90 || r.height < 90 || r.bottom < 0 || r.top > window.innerHeight) return false;
+      hoverLink = a;
+      hb.style.display = 'block';
+      var w = hb.offsetWidth || 90;
+      hb.style.left = Math.max(4, Math.min(window.innerWidth - w - 4, r.right - w - 8)) + 'px';
+      hb.style.top = Math.max(4, r.top + 8) + 'px';
+      return true;
+    }
+    document.addEventListener('mouseover', function (e) {
+      clearTimeout(hideTimer);
+      if (e.target === host) return;
+      var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
+      if (a && isProduct(a.href) && normalize(a.href) && showFor(a)) return;
+      hideTimer = setTimeout(hide, 250);
+    }, true);
+    document.addEventListener('scroll', hide, true);
+    hb.addEventListener('click', function (e) {
+      e.preventDefault(); e.stopPropagation();
+      if (hoverLink) add(normalize(hoverLink.href), hb, hbLabel);
+    });
+  }
+
+  function start() {
+    if (built || checking) return;
+    checking = true;
+    send({ type: 'ping' }).then(function (r) { checking = false; if (r && r.ok) build(); });
+  }
+  start();
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) start(); });
+})();
+"""
+
+EXT_POPUP_HTML = """<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Add to registry</title>
+<style>
+:root{--bg:#fff;--text:#25222b;--muted:#6d6877;--line:#e0dce6;--accent:#7b3f6e;--accent-text:#fff;--err:#a63a2b;--ok:#2f7d58}
+@media (prefers-color-scheme:dark){:root{--bg:#231f28;--text:#f1eef5;--muted:#a39dae;--line:#3a3442;--accent:#d59ac6;--accent-text:#1d1220;--err:#f08b7a;--ok:#6fcf9f}}
+*{box-sizing:border-box}
+body{margin:0;width:340px;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+.wrap{padding:16px}
+h1{font-size:16px;margin:0 0 12px}
+#loading{color:var(--muted);padding:18px 0;text-align:center}
+#card{border:1px solid var(--line);border-radius:12px;overflow:hidden;margin-bottom:12px}
+#pic{display:block;width:100%;height:170px;object-fit:contain;background:#fff}
+.info{padding:10px 12px;border-top:1px solid var(--line)}
+#name{font-weight:600;line-height:1.3;max-height:3.9em;overflow:hidden}
+#site{color:var(--muted);font-size:12px;margin-top:2px}
+#price{color:var(--accent);font-weight:700;font-size:17px;margin-top:6px}
+#msg{min-height:1.3em;margin:0 0 10px;font-size:13px;color:var(--muted)}
+#msg.err{color:var(--err)}
+#msg.ok{color:var(--ok);font-weight:600}
+.row{display:flex;gap:8px}
+button{flex:1;padding:10px 12px;border-radius:10px;font:inherit;font-weight:600;cursor:pointer;border:1px solid var(--line);background:transparent;color:var(--text)}
+button.primary{background:var(--accent);color:var(--accent-text);border-color:var(--accent)}
+button:disabled{opacity:.6;cursor:wait}
+a{color:var(--accent);font-size:13px;cursor:pointer;display:block;text-align:center;margin-top:10px}
+[hidden]{display:none!important}
+</style></head><body><div class="wrap">
+<h1>Add this to your registry?</h1>
+<div id="loading">Looking at this page\u2026</div>
+<div id="card" hidden><img id="pic" alt="" hidden><div class="info"><div id="name"></div><div id="site"></div><div id="price" hidden></div></div></div>
+<div id="msg" role="status"></div>
+<div class="row"><button class="primary" id="add" hidden>Add to registry</button><button id="cancel">Cancel</button></div>
+<a id="open" hidden>Open my registry</a>
+</div><script src="popup.js"></script></body></html>
+"""
+
+EXT_POPUP_JS = r"""(function () {
+  var $ = function (id) { return document.getElementById(id); };
+  var BASE = '__BASE__';
+  var url = null;
+
+  function normalize(h) {
+    try {
+      var u = new URL(h);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+      u.hash = '';
+      if (/PLID\d+/i.test(u.pathname)) u.search = '';
+      return u.href;
+    } catch (e) { return null; }
+  }
+  function send(msg) {
+    return new Promise(function (resolve) {
+      chrome.runtime.sendMessage(msg, function (r) {
+        if (chrome.runtime.lastError || !r) resolve({ error: "Can't reach your registry app. Is it running?" });
+        else resolve(r);
+      });
+    });
+  }
+  function say(text, kind) { $('msg').textContent = text; $('msg').className = kind || ''; }
+  function fail(text) {
+    $('loading').hidden = true; $('add').hidden = true;
+    say(text, 'err'); $('cancel').textContent = 'Close';
+  }
+
+  chrome.tabs.query({ active: true, currentWindow: true }, function (tabs) {
+    url = normalize(tabs && tabs[0] && tabs[0].url);
+    if (!url) { fail('Open a product page on a shop website first, then click the button again.'); return; }
+    send({ type: 'preview', url: url }).then(function (r) {
+      $('loading').hidden = true;
+      if (r.error) { fail(r.error); return; }
+      $('card').hidden = false;
+      $('name').textContent = r.title || url;
+      $('site').textContent = r.site || '';
+      if (r.price) { $('price').textContent = r.price; $('price').hidden = false; }
+      else say('No price was found. You can set one on your registry page after adding.');
+      if (r.image) { $('pic').src = r.image; $('pic').hidden = false; }
+      if (r.exists) { say('This item is already on your registry.', 'ok'); $('cancel').textContent = 'Close'; }
+      else $('add').hidden = false;
+    });
+  });
+
+  $('add').addEventListener('click', function () {
+    $('add').disabled = true; $('add').textContent = 'Adding\u2026'; say('');
+    send({ type: 'add', url: url }).then(function (r) {
+      if (r.error) {
+        $('add').disabled = false; $('add').textContent = 'Add to registry'; say(r.error, 'err');
+      } else {
+        $('add').hidden = true; say('Added to your registry \u2713', 'ok');
+        $('cancel').textContent = 'Done'; $('open').hidden = false;
+      }
+    });
+  });
+  $('cancel').addEventListener('click', function () { window.close(); });
+  $('open').addEventListener('click', function () { chrome.tabs.create({ url: BASE + '/admin' }); });
+})();
+"""
+
+EXT_README = """Add to Wedding Registry (browser extension)
+
+1. Keep this folder. Do not delete it.
+2. In Chrome or Edge, open  chrome://extensions  (Edge: edge://extensions).
+3. Turn on Developer mode.
+4. Press Load unpacked and choose this folder.
+
+The extension can also add the Add to registry bookmark to your bookmarks bar for you
+(button in the app's Add many box), which is why it asks for the bookmarks permission.
+
+Then open any shop website while the wedding registry app is running. Click the extension's
+icon (pin it from the puzzle-piece menu) on a product page and a small window asks whether to
+add it. You will also see an Add to registry button at the bottom right, and a + Registry
+button over products when you hover them. The extension only sends a link to the app on your own computer when you
+click one of those buttons. The code is in background.js and content.js if you want to read it.
+
+This copy is linked to your account. Do not share it. If you ever need to cut it off, change
+your password with the reset command and download a new copy.
+"""
+
+
+def build_extension_zip(token=""):
+    buf = io.BytesIO()
+    files = {
+        "manifest.json": EXT_MANIFEST,
+        "background.js": EXT_BACKGROUND,
+        "content.js": EXT_CONTENT,
+        "popup.html": EXT_POPUP_HTML,
+        "popup.js": EXT_POPUP_JS,
+        "README.txt": EXT_README,
+    }
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, text in files.items():
+            text = (text.replace("__BOOKMARKLET__", json.dumps(BOOKMARKLET)).replace("__BASE__", BASE_URL)
+                    .replace("__TOKEN__", token).replace("__PORT__", str(PORT)))
+            z.writestr("wedding-registry-extension/" + name, text)
+    return buf.getvalue()
+
+
+SECURITY_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+        "script-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+}
+if PUBLIC_URL.startswith("https"):
+    SECURITY_HEADERS["Strict-Transport-Security"] = "max-age=31536000"
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass  # never log request details
+
+    def _send(self, code, ctype, body, extra=None):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        for k, v in SECURITY_HEADERS.items():
+            self.send_header(k, v)
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, obj, code=200, extra=None):
+        self._send(code, "application/json", json.dumps(obj).encode(), extra)
+
+    def _html(self, page, code=200):
+        self._send(code, "text/html; charset=utf-8", page.encode(), None)
+
+    def _redirect(self, to):
+        self.send_response(302)
+        self.send_header("Location", to)
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+    def _ip(self):
+        if PUBLIC_URL:  # running behind your own reverse proxy: it adds the visitor's address
+            fwd = self.headers.get("X-Forwarded-For", "")
+            if fwd:
+                return fwd.split(",")[0].strip()[:64]
+        return self.client_address[0]
+
+    def _sid(self):
+        jar = SimpleCookie()
+        try:
+            jar.load(self.headers.get("Cookie", ""))
+        except Exception:
+            return None
+        m = jar.get("wr_sid")
+        return m.value if m else None
+
+    def _auth(self):
+        """The signed-in account for this request (login cookie, or the extension's token)."""
+        bearer = self.headers.get("Authorization", "")
+        if bearer.startswith("Bearer "):
+            return user_by_token(bearer[7:].strip())
+        sid = self._sid()
+        return user_by_session(sid) if sid else None
+
+    def _cookie(self, sid, max_age):
+        flags = f"Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}"
+        if PUBLIC_URL.startswith("https"):
+            flags += "; Secure"
+        return {"Set-Cookie": f"wr_sid={sid}; {flags}"}
+
+    def do_GET(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        qs = urllib.parse.parse_qs(parsed.query)
+
+        # public pages
+        if path == "/":
+            return self._html(LANDING_PAGE)
+        if path in ("/login", "/signup"):
+            if self._auth():
+                return self._redirect("/admin")
+            return self._html(AUTH_PAGE)
+        if path == "/registry":
+            return self._redirect("/")
+        if path.startswith("/r/"):
+            slug = urllib.parse.unquote(path[3:]).strip("/")
+            if guest_view(slug) is None:
+                return self._html(NOTFOUND_PAGE, 404)
+            return self._html(GUEST_PAGE)
+        if path == "/favicon.ico":
+            return self._send(204, "image/x-icon", b"")
+
+        # public data
+        if path == "/api/me":
+            ctx = self._auth()
+            return self._json({"email": ctx["email"] if ctx else None})
+        if path == "/api/find":
+            return self._json(find_registries((qs.get("q") or [""])[0][:80], self._ip()))
+        if path == "/api/guest/registry":
+            view = guest_view((qs.get("slug") or [""])[0])
+            if view is None:
+                return self._json({"error": "Registry not found."}, 404)
+            return self._json(view)
+        if path.startswith("/img/"):
+            item_id = path[5:]
+            with LOCK:
+                regs = load_data()["registries"]
+            for r in regs:
+                if not r.get("owner"):
+                    continue
+                for it in r["items"]:
+                    if it["id"] == item_id and it.get("image"):
+                        name = Path(it["image"]).name
+                        blob = image_load(name)
+                        if blob is not None:
+                            return self._send(
+                                200, TYPE_BY_EXT.get(Path(name).suffix.lower(), "image/jpeg"),
+                                blob, {"Cache-Control": "private, max-age=86400"},
+                            )
+                        break
+            return self._send(404, "text/plain", b"not found")
+
+        # signed-in pages
+        if path == "/admin":
+            if not self._auth():
+                return self._redirect("/login")
+            return self._html(ADMIN_PAGE)
+        if path in ("/api/admin", "/api/ping", "/orders.csv", "/extension.zip"):
+            ctx = self._auth()
+            if not ctx:
+                return self._json({"error": "Please log in."}, 401)
+            if path == "/api/ping":
+                return self._json({"ok": True})
+            if path == "/api/admin":
+                return self._json(admin_view(ctx))
+            if path == "/extension.zip":
+                return self._send(
+                    200, "application/zip", build_extension_zip(user_token(ctx["uid"])),
+                    {"Content-Disposition": 'attachment; filename="registry-extension.zip"'},
+                )
+            return self._send(
+                200, "text/csv; charset=utf-8", orders_csv(ctx["rid"]).encode("utf-8-sig"),
+                {"Content-Disposition": 'attachment; filename="registry-orders.csv"'},
+            )
+        self._html(NOTFOUND_PAGE, 404)
+
+    def do_POST(self):
+        if self.headers.get("X-Registry") != "1":
+            return self._send(403, "text/plain", b"forbidden")
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > 100_000:
+            return self._send(413, "text/plain", b"too large")
+        try:
+            data = json.loads(self.rfile.read(length) or b"{}")
+            if not isinstance(data, dict):
+                raise ValueError
+        except ValueError:
+            return self._json({"error": "Bad request."}, 400)
+        path = urllib.parse.urlparse(self.path).path
+
+        if path in ("/api/signup", "/api/login"):
+            res = (signup if path == "/api/signup" else login)(data, self._ip())
+            sid = res.pop("_sid", None)
+            return self._json(res, 200, self._cookie(sid, SESSION_DAYS * 86400) if sid else None)
+        if path == "/api/logout":
+            sid = self._sid()
+            if sid:
+                logout(sid)
+            return self._json({"ok": True}, 200, self._cookie("", 0))
+        if path == "/api/guest/checkout":
+            return self._json(checkout(data, self._ip()))
+
+        ctx = self._auth()
+        if not ctx:
+            return self._json({"error": "Please log in again."}, 401)
+        rid = ctx["rid"]
+        if path == "/api/add":
+            self._json(add_item(rid, str(data.get("url", ""))))
+        elif path == "/api/preview":
+            self._json(preview_only(rid, str(data.get("url", ""))))
+        elif path == "/api/update":
+            self._json(update_item(rid, str(data.get("id", "")), data))
+        elif path == "/api/remove":
+            self._json(remove_item(rid, str(data.get("id", ""))))
+        elif path == "/api/settings":
+            self._json(update_settings(rid, data))
+        else:
+            self._json({"error": "Not found."}, 404)
+
+
+def main():
+    if "--reset-password" in sys.argv:
+        i = sys.argv.index("--reset-password")
+        email = sys.argv[i + 1] if i + 1 < len(sys.argv) else ""
+        temp = reset_password(email)
+        if temp:
+            print(f"Temporary password for {email}:  {temp}")
+            print("Log in with it, and it works until the account is reset again. All other logins were signed out.")
+        else:
+            print(f"No account found for '{email}'.")
+        return
+    if "--migrate-to-db" in sys.argv:
+        migrate_to_db()
+        return
+    try:
+        init_storage()
+    except Exception as e:
+        print(f"Could not connect to the database: {type(e).__name__}: {e}")
+        print("Check DATABASE_URL. Nothing has been started.")
+        return
+    try:
+        server = ThreadingHTTPServer((BIND, PORT), Handler)
+    except OSError:
+        print(f"Port {PORT} is already in use. Close the other copy and try again.")
+        return
+    print(f"{BRAND} wedding registry is running (TEST MODE: no real payments are taken).")
+    print(f"  Home page       : {BASE_URL}")
+    print(f"  Couples log in  : {BASE_URL}/login")
+    if SHARE and not PUBLIC_URL:
+        print(f"  On your Wi-Fi   : http://{lan_ip()}:{PORT}   (guests open registries from here)")
+    elif not SHARE and not PUBLIC_URL:
+        print("  To let phones on your Wi-Fi open it, restart with:  python wedding_registry.py --share")
+    if USE_DB:
+        print("  Data saved in   : PostgreSQL database (DATABASE_URL)  (contains accounts: keep it private)")
+    else:
+        print(f"  Data saved in   : {DATA_FILE}  (contains accounts: keep it private and back it up)")
+    print("  Forgot a password?  python wedding_registry.py --reset-password someone@example.com")
+    print("Press Ctrl+C to stop.")
+    if not PUBLIC_URL:
+        threading.Timer(0.6, lambda: webbrowser.open(BASE_URL)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopped.")
+
+
+if __name__ == "__main__":
+    main()

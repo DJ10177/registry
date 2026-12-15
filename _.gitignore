@@ -1,0 +1,7 @@
+# Never commit your data: registry.json contains accounts and password hashes.
+registry.json
+registry.tmp
+registry_images/
+__pycache__/
+*.pyc
+.env

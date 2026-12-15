@@ -1,0 +1,15 @@
+# Render Blueprint: tells Render how to build and run the registry.
+services:
+  - type: web
+    name: evermore-registry          # your address will be https://evermore-registry.onrender.com
+    runtime: python
+    plan: free
+    region: frankfurt                # closest Render region to South Africa; pick the same region for your database
+    buildCommand: pip install -r requirements.txt
+    startCommand: python evermore_wedding_registry_premium.py
+    healthCheckPath: /
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.13.5
+      - key: DATABASE_URL            # Render will ask you to paste this when you create the Blueprint
+        sync: false
