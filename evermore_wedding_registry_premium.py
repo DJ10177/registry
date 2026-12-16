@@ -1635,9 +1635,10 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:.9r
 </div>
 <section id="panel-items">
 <div class="shopbar">
-<span>Browse a shop</span>
-<a class="chip" href="https://www.takealot.com" target="_blank" rel="noopener">Takealot</a>
-<input class="field" id="shop-url" placeholder="Any shop website, e.g. amazon.co.za" aria-label="Shop website">
+<span class="shop-head">Browse a shop</span>
+<div class="shops">__SHOPS__</div>
+<span class="shop-head">Another shop? Paste its link</span>
+<input class="field" id="shop-url" placeholder="Any shop website, e.g. www.myfavouriteshop.co.za" aria-label="Shop website">
 <button class="ghost" id="shop-open" type="button">Open</button>
 <button class="ghost" id="ext-open" type="button">Get the browser extension</button>
 </div>
@@ -2748,6 +2749,41 @@ def _theme(page, css, js):
         "</script><script>" + COMMON_JS + js + "</script></body></html>", 1)
 
 
+# Shop buttons in the "Browse a shop" box: (name, website). Add, remove or reorder freely.
+SHOPS = [
+    ("Takealot", "www.takealot.com"),
+    ("Amazon", "www.amazon.co.za"),
+    ("@home", "www.home.co.za"),
+    ("Yuppiechef", "www.yuppiechef.com"),
+    ("Woolworths", "www.woolworths.co.za"),
+    ("Mr Price Home", "www.mrphome.com"),
+    ("Makro", "www.makro.co.za"),
+    ("Game", "www.game.co.za"),
+    ("Hirsch's", "www.hirschs.co.za"),
+    ("Sheet Street", "www.sheetstreet.com"),
+    ("Coricraft", "www.coricraft.co.za"),
+    ("Weylandts", "www.weylandts.co.za"),
+    ("Superbalist", "superbalist.com"),
+    ("Builders", "www.builders.co.za"),
+    ("Leroy Merlin", "leroymerlin.co.za"),
+    ("Cape Union Mart", "www.capeunionmart.co.za"),
+]
+
+
+def shop_tiles():
+    out = []
+    for name, host in SHOPS:
+        label = name.replace("&", "&amp;").replace("<", "&lt;")
+        first = next(c for c in name if c.isalnum()).upper()
+        out.append(
+            f'<a class="shop" href="https://{host}" target="_blank" rel="noopener">'
+            f'<span class="shop-logo" data-letter="{first}" aria-hidden="true">'
+            f'<img src="https://www.google.com/s2/favicons?domain={host}&amp;sz=128" alt="" '
+            f'onerror="this.remove()"></span>{label}</a>')
+    return "".join(out)
+
+
+ADMIN_PAGE = ADMIN_PAGE.replace("__SHOPS__", shop_tiles())
 ADMIN_PAGE = ADMIN_PAGE.replace("/*BASE*/", BASE_CSS).replace("__BM__", json.dumps(BOOKMARKLET))
 GUEST_PAGE = GUEST_PAGE.replace("/*BASE*/", BASE_CSS)
 ADMIN_PAGE = _theme(ADMIN_PAGE, ADMIN_CSS, ADMIN_JS)
@@ -3426,6 +3462,18 @@ for _page_name in ("ADMIN_PAGE", "GUEST_PAGE", "LANDING_PAGE", "AUTH_PAGE", "NOT
     globals()[_page_name] = globals()[_page_name].replace(
         "</style></head>", PREMIUM_CSS + "</style></head>", 1
     )
+# Shop button styles (added to the signed-in page only).
+ADMIN_PAGE = ADMIN_PAGE.replace("</style></head>", r"""
+.shop-head{flex-basis:100%;text-align:left;font-weight:600;color:var(--text)}
+.shops{flex-basis:100%;display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px;margin-bottom:8px}
+.shop{display:flex;flex-direction:column;align-items:center;gap:8px;padding:12px 6px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--text);text-decoration:none;text-align:center;font-size:.8rem;font-weight:600;line-height:1.25}
+.shop:hover{border-color:var(--accent)}
+.shop:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.shop-logo{position:relative;width:40px;height:40px;border-radius:8px;display:grid;place-items:center;overflow:hidden;background:#f0f2ec;color:#294f42;font-size:1.1rem}
+.shop-logo::before{content:attr(data-letter)}
+.shop-logo img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#fff;padding:4px;box-sizing:border-box}
+</style></head>""", 1)
+
 # ---------------------------------------------------------------------------
 # Server
 # ---------------------------------------------------------------------------
@@ -4219,7 +4267,7 @@ def build_extension_zip(token=""):
 
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
-        "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
+        "default-src 'self'; img-src 'self' data: https://www.google.com https://*.gstatic.com; style-src 'self' 'unsafe-inline'; "
         "script-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"
     ),
     "X-Content-Type-Options": "nosniff",
