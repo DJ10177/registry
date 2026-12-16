@@ -320,6 +320,31 @@ def find_price(parser):
     return None
 
 
+def is_amazon(url):
+    host = urllib.parse.urlparse(url).hostname or ""
+    return bool(re.search(r"(^|\.)amazon\.[a-z.]+$", host))
+
+
+def amazon_price(text, url):
+    """Amazon has no price meta tags: read the main buy box (never carousels or 'was' prices)."""
+    host = urllib.parse.urlparse(url).hostname or ""
+    cur = next((c for end, c in ((".co.za", "ZAR"), (".co.uk", "GBP"), (".com", "USD"),
+                                 (".de", "EUR"), (".fr", "EUR")) if host.endswith(end)), "")
+    for box in ("corePriceDisplay_desktop_feature_div", "corePriceDisplay_mobile_feature_div",
+                "corePrice_feature_div", "corePrice_desktop", "apex_desktop"):
+        for start in re.finditer(r"""id=["']%s["']""" % box, text):
+            chunk = text[start.end():start.end() + 5000]
+            for hit in re.finditer(r'class="a-offscreen"[^>]*>([^<]*\d[^<]*)<', chunk):
+                if 'data-a-strike="true"' in chunk[max(0, hit.start() - 250):hit.start()]:
+                    continue
+                shown = html.unescape(hit.group(1)).strip()
+                if len(shown) <= 30 and parse_price(shown)[0] is not None:
+                    return format_price(shown, None if re.match(r"\D", shown) else cur)
+    hit = (re.search(r'"priceAmount"\s*:\s*(\d+(?:\.\d+)?)', text)
+           or re.search(r'id="twister-plus-price-data-price"[^>]*value="(\d+(?:\.\d+)?)"', text))
+    return format_price(hit.group(1), cur) if hit else None
+
+
 def is_safe_url(url):
     """http(s) only, and never a private/local address (keeps this tool from probing your network)."""
     try:
@@ -527,7 +552,7 @@ def _preview_from_html(text, final_url, allow_no_image=False):
         "alt_images": candidates[1:5],
         "title": title,
         "site": site,
-        "price": find_price(parser),
+        "price": (amazon_price(text, final_url) if is_amazon(final_url) else None) or find_price(parser),
     }, "", False
 
 
@@ -593,6 +618,7 @@ def get_preview(link, note=None):
     last_problem = "Could not read that page."
     blocked = False
     attempts = [note] if note else []
+    backup = None
 
     # 1) Ask the shop directly (works for shops that don't block cloud servers).
     for ua in USER_AGENTS:
@@ -613,7 +639,9 @@ def get_preview(link, note=None):
             continue
         result, problem, was_blocked = _preview_from_html(body.decode(charset, errors="replace"), final_url)
         if result:
-            return result
+            if result.get("price") or not is_amazon(link):
+                return result
+            backup = backup or result
         attempts.append("direct blockpage" if was_blocked else "direct nopicture")
         blocked = blocked or was_blocked
         last_problem = problem or last_problem
@@ -632,10 +660,14 @@ def get_preview(link, note=None):
             print(f"[preview] fallback {name} failed for {link}: {type(e).__name__}: {e}")
             continue
         if result:
-            print(f"[preview] {link} recovered via {name}")
-            return result
+            if result.get("price") or not is_amazon(link):
+                print(f"[preview] {link} recovered via {name}")
+                return result
+            backup = backup or result
         attempts.append(f"{name} blockpage" if was_blocked else f"{name} nopicture")
 
+    if backup:
+        return backup
     detail = " | ".join(attempts)
     print(f"[preview] ALL METHODS FAILED for {link}: {detail}")
     if blocked:
@@ -3369,7 +3401,7 @@ for _page_name in ("ADMIN_PAGE", "GUEST_PAGE", "LANDING_PAGE", "AUTH_PAGE", "NOT
 EXT_MANIFEST = """{
   "manifest_version": 3,
   "name": "Add to Wedding Registry",
-  "version": "1.4",
+  "version": "1.5",
   "permissions": ["activeTab", "bookmarks", "scripting"],
   "description": "Adds an Add to registry button to shop websites and sends the product to your wedding registry app.",
   "host_permissions": ["__BASE__/*", "<all_urls>"],
@@ -4026,6 +4058,28 @@ EXT_COLLECT = r'''function collectPage() {
         }
       }
 
+      if (/(^|\.)amazon\./i.test(location.hostname)) {
+        var boxes = ['#corePriceDisplay_desktop_feature_div', '#corePriceDisplay_mobile_feature_div',
+          '#corePrice_feature_div', '#corePrice_desktop', '#apex_desktop'];
+        var found = '';
+        for (var b = 0; b < boxes.length && !found; b++) {
+          var ap = document.querySelectorAll(boxes[b] + ' .a-price:not([data-a-strike="true"])');
+          for (var a = 0; a < ap.length && !found; a++) {
+            var off = ap[a].querySelector('.a-offscreen');
+            var whole = ap[a].querySelector('.a-price-whole');
+            var offText = cleanText(off ? off.textContent : '');
+            if (/\d/.test(offText)) found = offText;
+            else if (whole) {
+              var sym = ap[a].querySelector('.a-price-symbol');
+              var frac = ap[a].querySelector('.a-price-fraction');
+              found = cleanText(sym ? sym.textContent : '') + whole.textContent.replace(/\D/g, '') +
+                      '.' + (frac ? frac.textContent.replace(/\D/g, '') : '00');
+            }
+          }
+        }
+        if (found) { priceStr = found; curStr = ''; }
+      }
+
       if (!priceStr) {
         var sels = [
           '.a-price:not([data-a-strike="true"]) .a-offscreen',
@@ -4101,7 +4155,7 @@ EXT_COLLECT = r'''function collectPage() {
       var t = (sc.textContent || '').slice(0, 150000); n += t.length;
       extra += '<script type="application/ld+json">' + t + '</script>';
     });
-    return '<html>' + head + tags + '<body>' + extra + '</body></html>';
+    return '<html>' + tags + head + '<body>' + extra + '</body></html>';
   } catch (e) { return null; }
 }'''
 
