@@ -996,8 +996,44 @@ def download_image(url, ref, item_id):
     return None
 
 
+def takealot_preview(link):
+    """Takealot builds its pages with JavaScript, so ask the JSON feed its own site uses."""
+    p = urllib.parse.urlparse(link)
+    host = p.hostname or ""
+    plid = re.search(r"PLID\d+", p.path, re.I)
+    if not plid or not (host == "takealot.com" or host.endswith(".takealot.com")):
+        return None
+    api = f"https://api.takealot.com/rest/v-1-11-0/product-details/{plid.group(0).upper()}?platform=desktop"
+    routes = [api]
+    key = os.environ.get("SCRAPER_API_KEY")
+    if key:  # only if Takealot refuses the server directly
+        routes.append("https://api.scraperapi.com/?api_key=" + urllib.parse.quote(key)
+                      + "&country_code=za&url=" + urllib.parse.quote(api, safe=""))
+    for n, url in enumerate(routes):
+        try:
+            body, _, _, _ = fetch(url, USER_AGENTS[0], "application/json", timeout=8 if n == 0 else 15)
+            d = json.loads(body.decode("utf-8", errors="replace"))
+            box = d.get("buybox") or {}
+            items = box.get("items") or []
+            chosen = next((i for i in items if i.get("is_selected")), items[0] if items else {})
+            prices = box.get("prices") or []
+            amount = chosen.get("price") or (prices[0] if prices else None)
+            title = d.get("title") or (d.get("core") or {}).get("title") or ""
+            images = [u.replace("{size}", "pdpxl") for u in (d.get("gallery") or {}).get("images") or []]
+            if title and (amount or images):
+                return {"title": title, "site": "Takealot", "image": images[0] if images else None,
+                        "alt_images": images[1:5], "price": format_price(amount, "ZAR") if amount else None}
+            print(f"[takealot] unexpected reply, fields: {list(d)[:15]}")
+        except Exception as e:
+            print(f"[takealot] route {n + 1} failed: {type(e).__name__}: {e}")
+    return None
+
+
 def _from_browser(page_html, link):
     """Reads the page data the browser extension sent. Returns (preview_or_None, note_for_errors)."""
+    shop = takealot_preview(link)
+    if shop:
+        return shop, ""
     if not page_html:
         return None, "browser data: none received (old extension, or extension not installed)"
     res, problem, was_blocked = _preview_from_html(page_html, link, allow_no_image=True)
@@ -3401,7 +3437,7 @@ for _page_name in ("ADMIN_PAGE", "GUEST_PAGE", "LANDING_PAGE", "AUTH_PAGE", "NOT
 EXT_MANIFEST = """{
   "manifest_version": 3,
   "name": "Add to Wedding Registry",
-  "version": "1.5",
+  "version": "1.6",
   "permissions": ["activeTab", "bookmarks", "scripting"],
   "description": "Adds an Add to registry button to shop websites and sends the product to your wedding registry app.",
   "host_permissions": ["__BASE__/*", "<all_urls>"],
@@ -4155,6 +4191,9 @@ EXT_COLLECT = r'''function collectPage() {
       var t = (sc.textContent || '').slice(0, 150000); n += t.length;
       extra += '<script type="application/ld+json">' + t + '</script>';
     });
+    if (/(^|\.)amazon\./i.test(location.hostname)) {
+      return '<html>' + tags + document.documentElement.innerHTML.slice(0, 2500000) + '</html>';
+    }
     return '<html>' + tags + head + '<body>' + extra + '</body></html>';
   } catch (e) { return null; }
 }'''
