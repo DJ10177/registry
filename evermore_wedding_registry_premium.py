@@ -57,6 +57,13 @@ def _arg(name, default):
 
 
 BRAND = "Evermore"
+# >>> FILL IN: where gifts go when a couple chooses Evermore delivery (one line per part).
+# Example: "12 Example Road\nSandton\nJohannesburg\nGauteng\n2196". The option stays off while empty.
+EVERMORE_ADDRESS = os.environ.get("WR_DELIVERY_ADDRESS", "")
+EVERMORE_PHONE = os.environ.get("WR_DELIVERY_PHONE", "")
+DIRECT_SHOPS = ("superbalist.com",)  # guests pay on this site; every other shop: they buy at the shop
+HOLD_HOURS = 24  # how long a gift is kept for a guest who has gone to the shop
+VOUCHER_RATE, VOUCHER_CAP = 0.05, 15000  # 5% on the first R15 000 of Superbalist gifts
 HOST = "127.0.0.1"
 PORT = int(_arg("--port", os.environ.get("PORT", "8766")))
 # Set WR_PUBLIC_URL (for example https://registry.example.com) when the app is online behind HTTPS.
@@ -1154,6 +1161,7 @@ def update_item(rid, item_id, fields):
             if item["id"] == item_id:
                 if "bought" in fields:
                     item["bought"] = bool(fields["bought"])
+                    item.pop("hold", None)
                     if not item["bought"]:
                         item.pop("bought_by", None)
                 if "title" in fields and str(fields["title"]).strip():
@@ -1180,6 +1188,125 @@ def remove_item(rid, item_id):
     return {"ok": True}
 
 
+ADDRESS_FIELDS = (("name", "Recipient name", True), ("phone", "Phone number", True),
+                  ("street", "Street address", True), ("unit", "Complex / unit", False),
+                  ("suburb", "Suburb", True), ("city", "City", True),
+                  ("province", "Province", True), ("code", "Postal code", True))
+
+
+def clean_delivery(raw):
+    raw = raw if isinstance(raw, dict) else {}
+    if raw.get("mode") == "evermore":
+        if not EVERMORE_ADDRESS.strip():
+            return None, f"{BRAND} delivery is not available yet. Please enter your own address."
+        return {"mode": "evermore"}, None
+    out = {"mode": "own"}
+    for key, label, needed in ADDRESS_FIELDS:
+        out[key] = " ".join(str(raw.get(key, "")).split())[:120]
+        if needed and not out[key]:
+            return None, f"Delivery address: please fill in {label.lower()}."
+    if not re.fullmatch(r"\d{4}", out["code"]):
+        return None, "Delivery address: the postal code must be 4 digits."
+    return out, None
+
+
+def delivery_lines(r):
+    """[label, value] pairs to paste into a shop's checkout, or [] if not set up."""
+    d = r.get("delivery") or {}
+    if d.get("mode") == "evermore":
+        if not EVERMORE_ADDRESS.strip():
+            return []
+        out = [["Recipient name", f'{r["names"]} c/o {BRAND} ({r["slug"]})']]
+        if EVERMORE_PHONE:
+            out.append(["Phone number", EVERMORE_PHONE])
+        return out + [["Address line", x.strip()] for x in EVERMORE_ADDRESS.splitlines() if x.strip()]
+    return [[label, d[key]] for key, label, _ in ADDRESS_FIELDS if d.get(key)]
+
+
+def is_direct(item):
+    host = (urllib.parse.urlparse(item.get("url", "")).hostname or "").lower()
+    return any(host == s or host.endswith("." + s) for s in DIRECT_SHOPS)
+
+
+def held(item):
+    h = item.get("hold")
+    return bool(h and h.get("until", 0) > time.time())
+
+
+def _public_reg(d, slug):
+    return next((x for x in d["registries"] if x["slug"] == slug and x.get("owner")), None)
+
+
+def guest_delivery(slug, ip):
+    # Kept out of the main listing and rate limited, so addresses are harder to harvest.
+    if rate_limited(ip + "|addr", limit=30):
+        return {"error": "Too many requests. Please wait a minute."}
+    with LOCK:
+        r = _public_reg(load_data(), slug)
+    lines = delivery_lines(r) if r else []
+    return {"lines": lines} if lines else {"error": "The couple has not added a delivery address yet."}
+
+
+def guest_gift(action, body, ip):
+    """hold / release / bought, for gifts bought on the shop's own site."""
+    if rate_limited(ip + "|gift", limit=30):
+        return {"error": "Too many attempts. Please wait a minute and try again."}
+    token = str(body.get("token", ""))[:64]
+    with LOCK:
+        d = load_data()
+        r = _public_reg(d, str(body.get("slug", "")))
+        item = next((i for i in r["items"] if i["id"] == str(body.get("id", ""))), None) if r else None
+        if item is None or is_direct(item):
+            return {"error": "That gift could not be found."}
+        mine = bool(token) and (item.get("hold") or {}).get("token") == token
+        if action == "release":
+            if mine:
+                item.pop("hold", None)
+                save_data(d)
+            return {"ok": True}
+        if item.get("bought"):
+            return {"error": "This gift has already been marked as bought."}
+        if held(item) and not mine:
+            return {"error": "Another guest is buying this gift right now. Please choose a different one."}
+        if not delivery_lines(r):
+            return {"error": "The couple has not added a delivery address yet."}
+        if action == "hold":
+            token = token or secrets.token_urlsafe(16)
+            item["hold"] = {"token": token, "until": time.time() + HOLD_HOURS * 3600}
+            save_data(d)
+            return {"ok": True, "token": token}
+        name = str(body.get("name", "")).strip()[:80]
+        email = str(body.get("email", "")).strip()[:120]
+        if not name:
+            return {"error": "Please enter your name."}
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+            return {"error": "Please enter a valid email address."}
+        if body.get("address_ok") is not True:
+            return {"error": "Please confirm you used the delivery address shown."}
+        cur = item.get("currency", "")
+        cents = int(round((item.get("amount") or 0) * 100))
+        shop = item.get("site") or urllib.parse.urlparse(item["url"]).hostname or "the shop"
+        order_no = str(body.get("order_no", "")).strip()[:60]
+        r["orders"].append({
+            "ref": "WR-" + uuid.uuid4().hex[:6].upper(),
+            "time": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+            "guest": name, "email": email, "message": str(body.get("message", "")).strip()[:300],
+            "items": [{"id": item["id"], "title": item["title"], "price": item.get("price", "")}],
+            "currency": cur, "total_cents": cents, "total": money(cents, cur),
+            "payment": f"Paid at {shop}" + (f", order {order_no}" if order_no else ""),
+            "status": "bought (confirmed by guest)",
+        })
+        item["bought"], item["bought_by"] = True, name
+        item.pop("hold", None)
+        save_data(d)
+    return {"ok": True}
+
+
+def voucher_value(orders):
+    spent = sum(o["total_cents"] for o in orders if o.get("direct") and o.get("currency") == "R") / 100
+    return money(int(round(min(spent, VOUCHER_CAP) * VOUCHER_RATE * 100)), "R")
+
+
 def valid_date(text):
     try:
         datetime.date.fromisoformat(text)
@@ -1201,6 +1328,11 @@ def update_settings(rid, fields):
         if "date" in fields:
             text = str(fields["date"]).strip()
             r["date"] = text if (text == "" or valid_date(text)) else r["date"]
+        if "delivery" in fields:
+            delivery, err = clean_delivery(fields["delivery"])
+            if err:
+                return {"error": err}
+            r["delivery"] = delivery
         if "listed" in fields:
             r["listed"] = bool(fields["listed"])
         save_data(d)
@@ -1302,6 +1434,9 @@ def signup(body, ip):
         return {"error": "That password is too long."}
     if date and not valid_date(date):
         return {"error": "Please choose a valid wedding date, or leave it empty."}
+    delivery, err = clean_delivery(body.get("delivery"))
+    if err:
+        return {"error": err}
     with LOCK:
         d = load_data()
         if any(u["email"] == email for u in d["users"]):
@@ -1314,12 +1449,12 @@ def signup(body, ip):
         legacy = next((r for r in d["registries"] if r.get("owner") is None), None)
         slug = make_slug(d, names)
         if legacy:  # the first account adopts a registry from the single-registry version
-            legacy.update(owner=uid, slug=slug, names=names, date=date)
+            legacy.update(owner=uid, slug=slug, names=names, date=date, delivery=delivery)
         else:
             d["registries"].append({
                 "id": uuid.uuid4().hex, "slug": slug, "owner": uid, "names": names, "date": date,
                 "listed": True, "title": f"{names}\u2019s registry", "message": "",
-                "items": [], "orders": [],
+                "items": [], "orders": [], "delivery": delivery,
             })
         sid = _new_session(d, uid)
         save_data(d)
@@ -1393,7 +1528,9 @@ def admin_view(ctx):
         totals[o["currency"]] = totals.get(o["currency"], 0) + o["total_cents"]
     return {
         "title": r["title"], "message": r["message"], "date": r["date"], "listed": r["listed"],
-        "items": r["items"], "orders": r["orders"], "email": ctx["email"],
+        "items": [dict(i, direct=is_direct(i), held=held(i), hold=None) for i in r["items"]],
+        "orders": r["orders"], "email": ctx["email"], "delivery": r.get("delivery"),
+        "voucher": voucher_value(r["orders"]),
         "raised": " + ".join(money(c, cur) for cur, c in totals.items()) or "0",
         "guest_url": f"{public_base()}/r/{r['slug']}",
     }
@@ -1411,7 +1548,8 @@ def guest_view(slug):
             "id": i["id"], "title": i["title"], "site": i.get("site", ""), "url": i["url"],
             "price": i.get("price", ""), "amount": i.get("amount"), "currency": i.get("currency", ""),
             "has_image": bool(i.get("image")), "bought": bool(i.get("bought")),
-            "available": (not i.get("bought")) and i.get("amount") is not None,
+            "direct": is_direct(i), "held": held(i) and not i.get("bought"),
+            "available": not i.get("bought") and not held(i) and (not is_direct(i) or i.get("amount") is not None),
         })
     return {"title": r["title"], "message": r["message"], "date": r["date"], "items": items}
 
@@ -1475,6 +1613,10 @@ def checkout(body, ip):
         currencies = {c.get("currency", "") for c in chosen}
         if len(currencies) > 1:
             return {"error": "Please pay for items in different currencies separately."}
+        if not all(is_direct(c) for c in chosen):
+            return {"error": "One of these gifts must be bought on the shop's own site.", "code": "unavailable"}
+        if not delivery_lines(r):
+            return {"error": "The couple has not added a delivery address yet."}
         currency = currencies.pop()
         cents = sum(int(round(c["amount"] * 100)) for c in chosen)
 
@@ -1490,7 +1632,8 @@ def checkout(body, ip):
             "items": [{"id": c["id"], "title": c["title"], "price": c.get("price", "")} for c in chosen],
             "currency": currency, "total_cents": cents, "total": money(cents, currency),
             "payment": f'{payment["brand"]} ending {payment["last4"]}',
-            "status": "paid (test)",
+            "status": "paid (test)", "direct": True,
+            "deliver_to": ", ".join(v for _, v in delivery_lines(r)),
         }
         for c in chosen:
             c["bought"] = True
@@ -1509,11 +1652,11 @@ def orders_csv(rid):
         orders = r["orders"] if r else []
     out = io.StringIO()
     w = csv.writer(out)
-    w.writerow(["Reference", "Time (UTC)", "Guest", "Email", "Message", "Items", "Total", "Payment", "Status"])
+    w.writerow(["Reference", "Time (UTC)", "Guest", "Email", "Message", "Items", "Total", "Payment", "Status", "Deliver to"])
     for o in orders:
         w.writerow([safe(x) for x in (
             o["ref"], o["time"], o["guest"], o["email"], o["message"],
-            "; ".join(i["title"] for i in o["items"]), o["total"], o["payment"], o["status"])])
+            "; ".join(i["title"] for i in o["items"]), o["total"], o["payment"], o["status"], o.get("deliver_to", ""))])
     return out.getvalue()
 
 
@@ -1627,7 +1770,7 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:.9r
 <div class="stats">
 <div class="stat"><b id="s-items">0</b><span>Items on registry</span></div>
 <div class="stat"><b id="s-gifted">0</b><span>Gifted</span></div>
-<div class="stat"><b id="s-raised">0</b><span>Paid so far (test payments)</span></div>
+<div class="stat"><b id="s-raised">0</b><span>Value of gifts bought</span></div>
 </div>
 <div class="tabs" role="tablist">
 <button class="tab" role="tab" id="tab-items" aria-selected="true">Items</button>
@@ -1655,7 +1798,7 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:.9r
 <section id="panel-orders" hidden>
 <div style="text-align:right;margin-bottom:12px"><a class="ghost" id="csv" href="/orders.csv" download style="text-decoration:none;display:inline-block">Download orders (CSV)</a></div>
 <div id="orders"></div>
-<div class="empty" id="no-orders" hidden>No orders yet. Gifts paid for on the guest page show up here.</div>
+<div class="empty" id="no-orders" hidden>No orders yet. Gifts that guests buy show up here.</div>
 </section>
 </main>
 <dialog id="ext" style="max-width:560px"><div class="dlg">
@@ -1732,7 +1875,8 @@ function render(){
     body.appendChild(name);
     if(it.site)body.appendChild(el('div','site',it.site));
     if(it.price)body.appendChild(el('div','price',it.price));
-    if(it.amount==null&&!it.bought)body.appendChild(el('div','warn','Add a price so guests can buy this'));
+    if(it.held&&!it.bought)body.appendChild(el('div','site','A guest is buying this now'));
+    if(it.direct&&it.amount==null&&!it.bought)body.appendChild(el('div','warn','Add a price so guests can buy this'));
     if(it.bought)body.appendChild(el('div','badge',it.bought_by?'Gifted by '+it.bought_by:'Gifted'));
     const actions=el('div','actions');
     const b1=el('button','',it.bought?'Mark as available':'Mark as gifted');
@@ -1751,7 +1895,7 @@ function render(){
     const head=el('div','head');
     head.append(el('span','',o.guest+' \u2014 '+o.total),el('span','',o.ref));
     c.appendChild(head);
-    c.appendChild(el('div','meta',new Date(o.time).toLocaleString()+' \u00b7 '+o.email+' \u00b7 '+o.payment+' \u00b7 '+o.status));
+    c.appendChild(el('div','meta',new Date(o.time).toLocaleString()+' \u00b7 '+o.email+' \u00b7 '+o.payment+' \u00b7 '+o.status+(o.deliver_to?' \u00b7 Deliver to: '+o.deliver_to:'')));
     const ul=el('ul');for(const i of o.items)ul.appendChild(el('li','',i.title+(i.price?' ('+i.price+')':'')));
     c.appendChild(ul);
     if(o.message)c.appendChild(el('div','msg',o.message));
@@ -2069,6 +2213,31 @@ __FAV__
 
 <button class="cartbar" id="cartbar" type="button" hidden></button>
 
+<div id="pending" role="status" hidden></div>
+<dialog id="buy" aria-labelledby="b-title"><div class="bx">
+<button class="close" id="b-x" type="button" aria-label="Close">&times;</button>
+<h2 id="b-title"></h2><p id="b-sub"></p>
+<div id="b-flow">
+<ol class="how">
+<li><b>Copy the delivery address</b>
+<p>The shop will ask where to send it. Use this address, not your own.</p>
+<div id="b-addr"></div><button class="ghost" type="button" id="b-all">Copy whole address</button></li>
+<li><b>Buy it at the shop</b>
+<p>It opens in a new tab. We keep the gift for you for 24 hours.</p>
+<a class="primary" id="b-shop" target="_blank" rel="noopener"></a></li>
+<li id="b-step3"><b>Come back and mark it as bought</b>
+<form id="b-form" novalidate>
+<label for="b-name">Your name</label><input class="field" id="b-name" maxlength="80" autocomplete="name">
+<label for="b-email">Email</label><input class="field" id="b-email" type="email" maxlength="120" autocomplete="email">
+<label for="b-order">Shop order number (optional)</label><input class="field" id="b-order" maxlength="60">
+<label for="b-msg">Message to the couple (optional)</label><textarea class="field" id="b-msg" rows="2" maxlength="300"></textarea>
+<label class="chk"><input type="checkbox" id="b-ok"> I had it delivered to the address above</label>
+<div class="error" id="b-err" role="alert"></div>
+<button class="primary" type="submit" id="b-done">Mark as bought</button>
+<button class="ghost" type="button" id="b-release">I didn’t buy it</button>
+</form></li></ol></div>
+</div></dialog>
+
 <dialog id="qv" aria-label="Gift details"><div class="qv">
 <button class="close" id="qv-x" aria-label="Close">&times;</button>
 <div class="qv-body" id="qv-body"></div>
@@ -2089,7 +2258,7 @@ __FAV__
 <form id="v-pay" hidden autocomplete="off" novalidate>
 <div id="p-details">
 <h2>Your details</h2>
-<p class="sub">So the couple knows who your gift is from.</p>
+<p class="sub">So the couple knows who your gift is from. We send it to their delivery address, so you don’t need to enter it.</p>
 <label for="g-name">Your name</label><input class="field" id="g-name" maxlength="80" autocomplete="name">
 <label for="g-email">Email</label><input class="field" id="g-email" type="email" maxlength="120" autocomplete="email">
 <label for="g-msg">Message to the couple <span class="opt">(optional)</span></label><textarea class="field" id="g-msg" rows="3" maxlength="300" placeholder="Wishing you a lifetime of happiness&hellip;"></textarea>
@@ -2154,10 +2323,10 @@ async function load(){
   let r;try{r=await fetch('/api/guest/registry?slug='+encodeURIComponent(SLUG))}catch(e){return}
   if(!r.ok){location.href='/';return}
   data=await r.json();
-  cart=cart.filter(id=>{const i=byId(id);return i&&i.available});
+  cart=cart.filter(id=>{const i=byId(id);return i&&i.available&&i.direct});
   saveCart();
   if(first){first=false;if(data.items.length&&!data.items.some(i=>!i.bought))filter='all'}
-  render();
+  render();paintPending();
 }
 
 function card(it){
@@ -2168,7 +2337,8 @@ function card(it){
   if(it.has_image){const img=el('img');img.alt='';img.loading='lazy';img.src='/img/'+it.id;pic.appendChild(img)}else pic.appendChild(el('span','noimg','No picture'));
   media.appendChild(pic);
   if(it.bought)media.appendChild(el('span','tag','Chosen'));
-  else if(it.available){
+  else if(it.held)media.appendChild(el('span','tag',holds[it.id]?'Waiting for you':'Being bought'));
+  else if(it.available&&it.direct){
     const qa=el('button','qa');qa.type='button';qa.innerHTML=inCart?ICON.check:ICON.plus;
     qa.setAttribute('aria-label',(inCart?'Remove from cart: ':'Add to cart: ')+it.title);
     qa.onclick=()=>toggle(it.id);media.appendChild(qa);
@@ -2176,7 +2346,10 @@ function card(it){
   const gb=el('div','gb');
   const nm=el('button','name',it.title);nm.type='button';nm.onclick=()=>openQV(it.id);
   gb.append(nm,el('div','price',it.amount!=null?it.price:'Price not set'));
-  if(it.available){
+  if(!it.direct&&!it.bought&&(it.available||holds[it.id])){
+    const bb=el('button','lbtn',holds[it.id]?'Mark as bought':'Buy at '+shopName(it));bb.type='button';bb.onclick=()=>openBuy(it.id);gb.appendChild(bb);
+  }
+  if(it.available&&it.direct){
     const lb=el('button','lbtn'+(inCart?' on':''),inCart?'In cart \u2713':'Add to cart');lb.type='button';lb.onclick=()=>toggle(it.id);gb.appendChild(lb);
   }
   c.append(media,gb);return c;
@@ -2219,7 +2392,9 @@ function toggle(id){
 }
 
 /* gift details */
-function openQV(id){qvId=id;fillQV();if(!$('qv').open)$('qv').showModal()}
+function openQV(id){const g=byId(id);
+  if(g&&!g.direct&&!g.bought&&(g.available||holds[id])){openBuy(id);return}
+  qvId=id;fillQV();if(!$('qv').open)$('qv').showModal()}
 function fillQV(){
   const it=byId(qvId);if(!it){$('qv').close();return}
   const box=$('qv-body');box.textContent='';
@@ -2231,11 +2406,11 @@ function fillQV(){
   if(it.site){const a=el('a','qv-shop','View at '+it.site+' \u2197');a.href=it.url;a.target='_blank';a.rel='noopener';d.appendChild(a)}
   const inCart=cart.includes(it.id);
   if(it.bought)d.appendChild(el('p','qv-note','This gift has already been chosen by another guest.'));
-  else if(!it.available)d.appendChild(el('p','qv-note','This gift is not available right now.'));
+  else if(!it.available)d.appendChild(el('p','qv-note',it.held?'Another guest is buying this gift right now.':'This gift is not available right now.'));
   else{
     const b=el('button',inCart?'ghost wide':'primary wide',inCart?'Remove from cart':'Add to cart \u00b7 '+it.price);b.type='button';b.onclick=()=>toggle(it.id);d.appendChild(b);
     if(inCart){const v=el('button','primary wide','View cart');v.type='button';v.style.marginTop='8px';v.onclick=()=>{$('qv').close();openCart()};d.appendChild(v)}
-    d.appendChild(el('p','qv-note','It is marked as chosen once your payment goes through, so nobody doubles up.'));
+    d.appendChild(el('p','qv-note','Pay right here. It goes to the couple’s delivery address automatically.'));
   }
   box.append(m,d);
 }
@@ -2349,6 +2524,72 @@ $('v-pay').addEventListener('submit',async ev=>{
   finally{$('pay').disabled=false}
 });
 $('dclose').onclick=()=>$('dlg').close();
+/* gifts bought on the shop's own site */
+let holds={},buyId=null,lines=[];
+try{holds=JSON.parse(localStorage.getItem('wr_holds_'+SLUG)||'{}')}catch(e){}
+const saveHolds=()=>{try{localStorage.setItem('wr_holds_'+SLUG,JSON.stringify(holds))}catch(e){}};
+function shopName(it){return it.site||new URL(it.url).hostname.replace('www.','')}
+const post=async(path,body)=>(await fetch('/api/guest/'+path,{method:'POST',headers:{'X-Registry':'1','Content-Type':'application/json'},body:JSON.stringify(Object.assign({slug:SLUG},body))})).json();
+async function copy(text,btn){
+  try{await navigator.clipboard.writeText(text)}catch(e){
+    const t=el('textarea');t.value=text;$('buy').appendChild(t);t.select();document.execCommand('copy');t.remove()}
+  const was=btn.textContent;btn.textContent='Copied ✓';setTimeout(()=>btn.textContent=was,1400);
+}
+async function openBuy(id){
+  const it=byId(id);if(!it)return;buyId=id;
+  if($('qv').open)$('qv').close();
+  $('b-title').textContent=it.title;
+  $('b-sub').textContent=(it.price?it.price+'. ':'')+'You buy this at '+shopName(it)+' in three steps.';
+  $('b-flow').hidden=false;$('b-err').textContent='';$('b-ok').checked=false;
+  $('b-shop').textContent='Go to '+shopName(it);$('b-shop').href=it.url;
+  $('b-release').hidden=!holds[id];$('b-addr').textContent='Loading address…';
+  $('b-shop').hidden=$('b-all').hidden=$('b-done').hidden=true;
+  if(!$('buy').open)$('buy').showModal();
+  let d;try{d=await (await fetch('/api/guest/delivery?slug='+encodeURIComponent(SLUG))).json()}catch(e){d={error:'Could not load the address. Close this and try again.'}}
+  lines=d.lines||[];$('b-addr').textContent=d.error||'';
+  $('b-shop').hidden=$('b-all').hidden=$('b-done').hidden=!lines.length;
+  for(const [label,value] of lines){
+    const row=el('div','aline'),t=el('div');t.append(el('small','',label),el('span','',value));
+    const b=el('button','ghost','Copy');b.type='button';b.setAttribute('aria-label','Copy '+label);b.onclick=()=>copy(value,b);
+    row.append(t,b);$('b-addr').appendChild(row);
+  }
+}
+$('b-all').onclick=()=>copy(lines.map(l=>l[1]).join('\n'),$('b-all'));
+$('b-shop').onclick=async e=>{
+  const id=buyId;
+  const d=await post('hold',{id,token:holds[id]});
+  if(d.error){$('b-err').textContent=d.error;await load();return}
+  holds[id]=d.token;saveHolds();$('b-release').hidden=false;await load();
+};
+$('b-release').onclick=async()=>{
+  await post('release',{id:buyId,token:holds[buyId]});delete holds[buyId];saveHolds();$('buy').close();await load();
+};
+$('b-form').onsubmit=async e=>{
+  e.preventDefault();$('b-done').disabled=true;
+  try{
+    const d=await post('bought',{id:buyId,token:holds[buyId],name:$('b-name').value,email:$('b-email').value,order_no:$('b-order').value,message:$('b-msg').value,address_ok:$('b-ok').checked});
+    if(d.error){$('b-err').textContent=d.error;return}
+    delete holds[buyId];saveHolds();
+    $('b-title').textContent='Thank you!';$('b-sub').textContent='It’s marked as bought, so nobody else will buy it. The couple can see your gift and message.';
+    $('b-flow').hidden=true;await load();
+  }catch(err){$('b-err').textContent='Something went wrong. Please try again.'}
+  finally{$('b-done').disabled=false}
+};
+$('b-x').onclick=()=>$('buy').close();
+$('buy').addEventListener('close',paintPending);
+function paintPending(){
+  for(const id in holds){const i=byId(id);if(!i||i.bought){delete holds[id];saveHolds()}}
+  const ids=Object.keys(holds),box=$('pending');box.hidden=!ids.length;box.textContent='';
+  if(!ids.length)return;
+  const b=el('button','primary','Mark as bought');b.type='button';b.onclick=()=>openBuy(ids[0]);
+  box.append(el('span','','Did you buy “'+byId(ids[0]).title+'”?'),b);
+}
+document.addEventListener('visibilitychange',()=>{
+  if(!document.hidden&&$('buy').open&&holds[buyId]){
+    $('b-sub').textContent='Welcome back. If you bought it, finish step 3 below.';
+    $('b-step3').scrollIntoView({behavior:'smooth'});
+  }
+});
 load();
 </script></body></html>
 '''
@@ -2963,7 +3204,7 @@ __FAV__
 <div class="sec-head"><h2>From first link to thank-you list, in three steps.</h2><p>No spreadsheets, no store lock-in, nothing for your guests to sign up for.</p></div>
 <div class="steps">
 <div class="step"><div class="n">01</div><h3>Add what you love</h3><p>Paste a product link, drag a product in, or use the browser extension. Pictures and prices are picked up for you.</p></div>
-<div class="step"><div class="n">02</div><h3>Share your link</h3><p>Send guests your registry link. They browse, add gifts to a cart and check out in a minute.</p></div>
+<div class="step"><div class="n">02</div><h3>Share your link</h3><p>Send guests your link. They buy at the shop using your delivery address, or right here for Superbalist.</p></div>
 <div class="step"><div class="n">03</div><h3>See every gift</h3><p>Each gift is marked as chosen so nobody doubles up, and every order arrives with the guest&rsquo;s message.</p></div>
 </div></div></section>
 
@@ -3064,6 +3305,7 @@ __FAV__
 <label for="s-email">Email</label><input class="field" id="s-email" type="email" required autocomplete="email" maxlength="120">
 <label for="s-pw">Password</label><input class="field" id="s-pw" type="password" required minlength="8" autocomplete="new-password" maxlength="200">
 <div class="hint">At least 8 characters.</div>
+<div id="s-delivery"></div>
 <button class="primary" type="submit" id="s-go">Create my registry</button>
 </form>
 
@@ -3099,7 +3341,7 @@ async function send(path,body,btn,label){
   }catch(e){$('aerr').textContent='Something went wrong. Please try again.';btn.disabled=false;btn.textContent=label}
 }
 $('f-login').addEventListener('submit',e=>{e.preventDefault();send('/api/login',{email:$('l-email').value,password:$('l-pw').value},$('l-go'),'Log in')});
-$('f-signup').addEventListener('submit',e=>{e.preventDefault();send('/api/signup',{names:$('s-names').value,date:$('s-date').value,email:$('s-email').value,password:$('s-pw').value},$('s-go'),'Create my registry')});
+$('f-signup').addEventListener('submit',e=>{e.preventDefault();send('/api/signup',{names:$('s-names').value,date:$('s-date').value,email:$('s-email').value,password:$('s-pw').value,delivery:window.dlv.get()},$('s-go'),'Create my registry')});
 setMode(location.pathname==='/signup'?'signup':'login',false);
 </script></body></html>
 '''
@@ -3473,6 +3715,93 @@ ADMIN_PAGE = ADMIN_PAGE.replace("</style></head>", r"""
 .shop-logo::before{content:attr(data-letter)}
 .shop-logo img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#fff;padding:4px;box-sizing:border-box}
 </style></head>""", 1)
+
+# ---------------------------------------------------------------------------
+# Delivery address form, voucher pop-up and buy pop-up styling
+# ---------------------------------------------------------------------------
+FLOW_CSS = r"""
+#buy,#voucher,#dlv{width:min(480px,94vw);max-height:92vh;overflow:auto;border:1px solid var(--line);border-radius:14px;padding:0;background:var(--surface);color:var(--text)}
+.bx{padding:24px;position:relative}.bx h2{margin:0 36px 6px 0;font-size:1.5rem}.bx>p{margin:0 0 14px;color:var(--muted)}
+.bx .close{position:absolute;right:12px;top:12px}
+.how{padding-left:20px;margin:0}.how li{margin-bottom:22px}.how li>p{margin:2px 0 10px;font-size:.9rem;color:var(--muted)}
+.how .primary{display:inline-block;text-decoration:none}
+.how [hidden]{display:none!important}
+.aline{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:6px 0;border-bottom:1px solid var(--line)}
+.aline small{display:block;color:var(--muted);font-size:.75rem}.aline button{padding:5px 12px;font-size:.8rem}
+.how label,.dform label{display:block;margin:10px 0 4px;font-size:.85rem}
+.how .field,.dform .field{width:100%}
+.how .chk,.dform .chk{display:flex;gap:8px;align-items:flex-start;margin:12px 0}
+#b-done,#b-release{margin:6px 6px 0 0}
+#pending{position:fixed;left:12px;right:12px;bottom:12px;margin:auto;max-width:560px;z-index:30;display:flex;gap:12px;align-items:center;justify-content:space-between;background:var(--surface);border:2px solid var(--brass);border-radius:12px;padding:12px 16px;box-shadow:var(--shadow-lg)}
+#pending[hidden]{display:none}
+fieldset.dform{border:0;padding:0;margin:14px 0}
+.vbig{font-family:var(--serif);font-size:3.4rem;color:var(--accent);line-height:1;margin:0 0 8px}
+"""
+DELIVERY_JS = r"""
+window.mkDelivery=function(box,value){
+  const FIELDS=__FIELDS__,OURS=__OURS__,inputs={};
+  const f=document.createElement('fieldset');f.className='dform';
+  f.innerHTML='<legend><b>Where should gifts be delivered?</b></legend>'
+   +'<label class="chk"><input type="radio" name="dm" value="own" checked> Our own address</label>'
+   +'<label class="chk"><input type="radio" name="dm" value="evermore"'+(OURS?'':' disabled')+'> __BRAND__ delivery: gifts go to us'+(OURS?'':' (coming soon)')+'</label>'
+   +'<p class="hint">Guests see the delivery address when they buy a gift.</p><div></div>';
+  const wrap=f.lastChild;
+  for(const [key,label,need] of FIELDS){
+    const l=document.createElement('label');l.textContent=label+(need?'':' (optional)');
+    const i=document.createElement('input');i.className='field';i.maxLength=120;i.required=need;
+    i.value=(value&&value[key])||'';l.appendChild(i);wrap.appendChild(l);inputs[key]=i;
+  }
+  const radios=f.querySelectorAll('input[type=radio]');
+  const mode=()=>radios[1].checked?'evermore':'own';
+  const sync=()=>{const own=mode()==='own';wrap.hidden=!own;for(const [k,,need] of FIELDS)inputs[k].required=own&&need};
+  if(value&&value.mode==='evermore')radios[1].checked=true;
+  radios.forEach(r=>r.onchange=sync);sync();box.textContent='';box.appendChild(f);
+  return {get(){const o={mode:mode()};for(const k in inputs)o[k]=inputs[k].value;return o}};
+};
+"""
+VOUCHER_HTML = """<dialog id="voucher" aria-labelledby="v-h"><div class="bx">
+<p class="vbig">5% back</p><h2 id="v-h">Get a Superbalist voucher</h2>
+<p>Add Superbalist gifts to your registry. You receive a voucher worth 5% of all gifts guests buy from Superbalist through __BRAND__, on up to R15 000 of gifts (a voucher of up to R750).</p>
+<button class="primary" type="button" onclick="this.closest('dialog').close()">Start my registry</button>
+</div></dialog>"""
+AUTH_FLOW_JS = r"""
+window.dlv=mkDelivery(document.getElementById('s-delivery'));
+(function(){let seen=false;const v=document.getElementById('voucher');
+const show=()=>{if(!seen&&!document.getElementById('f-signup').hidden){seen=true;v.showModal()}};
+document.getElementById('t-signup').addEventListener('click',show);show();})();
+"""
+DASH_HTML = """<dialog id="dlv"><form class="bx" id="dlv-form">
+<h2>Delivery address</h2><div id="dlv-box"></div><div class="error" id="dlv-err" role="alert"></div>
+<button class="primary" type="submit">Save address</button> <button class="ghost" type="button" onclick="this.closest('dialog').close()">Close</button>
+</form></dialog>"""
+DASH_JS = r"""
+(function(){const $=id=>document.getElementById(id);let form,asked=false;
+const btn=document.createElement('button');btn.type='button';btn.className='ghost';btn.textContent='Delivery address';
+document.querySelector('.meta-row').appendChild(btn);
+const note=document.createElement('p');note.className='hint';document.querySelector('.stats').after(note);
+function open(){form=mkDelivery($('dlv-box'),state.delivery);$('dlv-err').textContent='';$('dlv').showModal()}
+btn.onclick=open;
+$('dlv-form').onsubmit=async e=>{e.preventDefault();const d=await api('/api/settings',{delivery:form.get()});
+  if(d.error){$('dlv-err').textContent=d.error;return}$('dlv').close();window.toast('Delivery address saved');load()};
+new MutationObserver(()=>{
+  note.textContent='Superbalist voucher earned so far: '+state.voucher+' (5% on up to R15 000 of gifts).';
+  if(!state.delivery&&!asked){asked=true;open()}
+}).observe($('grid'),{childList:true});
+})();
+"""
+
+
+def _extend(page, html_part, js):
+    js = (DELIVERY_JS + js).replace("__FIELDS__", json.dumps(ADDRESS_FIELDS)).replace(
+        "__OURS__", json.dumps(bool(EVERMORE_ADDRESS.strip()))).replace("__BRAND__", BRAND)
+    page = page.replace("</style></head>", FLOW_CSS + "</style></head>", 1)
+    return page.replace("</body></html>", html_part.replace("__BRAND__", BRAND)
+                        + "<script>" + js + "</script></body></html>", 1)
+
+
+GUEST_PAGE = GUEST_PAGE.replace("</style></head>", FLOW_CSS + "</style></head>", 1)
+AUTH_PAGE = _extend(AUTH_PAGE, VOUCHER_HTML, AUTH_FLOW_JS)
+ADMIN_PAGE = _extend(ADMIN_PAGE, DASH_HTML, DASH_JS)
 
 # ---------------------------------------------------------------------------
 # Server
@@ -4364,6 +4693,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"email": ctx["email"] if ctx else None})
         if path == "/api/find":
             return self._json(find_registries((qs.get("q") or [""])[0][:80], self._ip()))
+        if path == "/api/guest/delivery":
+            return self._json(guest_delivery((qs.get("slug") or [""])[0], self._ip()))
         if path == "/api/guest/registry":
             view = guest_view((qs.get("slug") or [""])[0])
             if view is None:
@@ -4438,6 +4769,8 @@ class Handler(BaseHTTPRequestHandler):
             if sid:
                 logout(sid)
             return self._json({"ok": True}, 200, self._cookie("", 0))
+        if path in ("/api/guest/hold", "/api/guest/release", "/api/guest/bought"):
+            return self._json(guest_gift(path.rsplit("/", 1)[1], data, self._ip()))
         if path == "/api/guest/checkout":
             return self._json(checkout(data, self._ip()))
 
