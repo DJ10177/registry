@@ -1302,8 +1302,12 @@ def guest_gift(action, body, ip):
     return {"ok": True}
 
 
+def superbalist_spent(orders):
+    return sum(o["total_cents"] for o in orders if o.get("direct") and o.get("currency") == "R") / 100
+
+
 def voucher_value(orders):
-    spent = sum(o["total_cents"] for o in orders if o.get("direct") and o.get("currency") == "R") / 100
+    spent = superbalist_spent(orders)
     return money(int(round(min(spent, VOUCHER_CAP) * VOUCHER_RATE * 100)), "R")
 
 
@@ -1530,7 +1534,7 @@ def admin_view(ctx):
         "title": r["title"], "message": r["message"], "date": r["date"], "listed": r["listed"],
         "items": [dict(i, direct=is_direct(i), held=held(i), hold=None) for i in r["items"]],
         "orders": r["orders"], "email": ctx["email"], "delivery": r.get("delivery"),
-        "voucher": voucher_value(r["orders"]),
+        "voucher": voucher_value(r["orders"]), "voucher_spent": superbalist_spent(r["orders"]),
         "raised": " + ".join(money(c, cur) for cur, c in totals.items()) or "0",
         "guest_url": f"{public_base()}/r/{r['slug']}",
     }
@@ -2346,11 +2350,10 @@ function card(it){
   const gb=el('div','gb');
   const nm=el('button','name',it.title);nm.type='button';nm.onclick=()=>openQV(it.id);
   gb.append(nm,el('div','price',it.amount!=null?it.price:'Price not set'));
-  if(!it.direct&&!it.bought&&(it.available||holds[it.id])){
-    const bb=el('button','lbtn',holds[it.id]?'Mark as bought':'Buy at '+shopName(it));bb.type='button';bb.onclick=()=>openBuy(it.id);gb.appendChild(bb);
-  }
-  if(it.available&&it.direct){
-    const lb=el('button','lbtn'+(inCart?' on':''),inCart?'In cart \u2713':'Add to cart');lb.type='button';lb.onclick=()=>toggle(it.id);gb.appendChild(lb);
+  if(!it.bought&&(it.available||holds[it.id])){
+    const bb=el('button','buynow',holds[it.id]?'Mark as bought':'Buy now');bb.type='button';
+    bb.onclick=()=>{if(!it.direct){openBuy(it.id);return}if(!cart.includes(it.id))toggle(it.id);openCart()};
+    gb.appendChild(bb);
   }
   c.append(media,gb);return c;
 }
@@ -3020,7 +3023,10 @@ def shop_tiles():
             f'<a class="shop" href="https://{host}" target="_blank" rel="noopener">'
             f'<span class="shop-logo" data-letter="{first}" aria-hidden="true">'
             f'<img src="https://www.google.com/s2/favicons?domain={host}&amp;sz=128" alt="" '
-            f'onerror="this.remove()"></span>{label}</a>')
+            f'onerror="this.remove()"></span>{label}'
+            + ('<span class="vbadge" title="Earns you a 5% voucher"><svg width="11" height="11" viewBox="0 0 24 24" '
+               'fill="currentColor" aria-hidden="true"><path d="M3 6h18v4a2 2 0 000 4v4H3v-4a2 2 0 000-4z"/></svg>5%</span>'
+               if host.replace("www.", "") in DIRECT_SHOPS else "") + '</a>')
     return "".join(out)
 
 
@@ -3289,7 +3295,7 @@ __FAV__
 <ul><li>Add gifts from any shop in seconds</li><li>See every gift and message in one place</li><li>One private login, just for you</li></ul>
 </aside>
 <main class="auth-main"><div class="auth-card">
-<div class="seg" role="tablist"><button type="button" role="tab" id="t-login">Log in</button><button type="button" role="tab" id="t-signup">Create registry</button></div>
+<div class="seg choose" role="tablist"><button type="button" role="tab" id="t-login"><b>Log in</b><small>I already have an account</small></button><button type="button" role="tab" id="t-signup"><b>Create account</b><small>I’m new here</small></button></div>
 <h1 id="h">Welcome back</h1>
 <p class="sub" id="sub">Log in to manage your registry.</p>
 
@@ -3321,12 +3327,12 @@ function setMode(m,push){
   $('f-login').hidden=m!=='login';$('f-signup').hidden=m!=='signup';
   $('t-login').setAttribute('aria-selected',m==='login');$('t-signup').setAttribute('aria-selected',m==='signup');
   $('h').textContent=m==='login'?'Welcome back':'Create your registry';
-  $('sub').textContent=m==='login'?'Log in to manage your registry.':'Set up in about two minutes. Free.';
+  $('sub').textContent=m==='login'?'Enter the email and password you signed up with.':'No account yet? Fill this in to make one. It’s free.';
   document.title=(m==='login'?'Log in':'Create a registry')+' | __BRAND__';
   $('aerr').textContent='';
-  $('foot').innerHTML=m==='login'?'Looking for someone else\u2019s registry? <a href="/#find">Find a registry</a>':'Already have a registry? <a href="/login" id="sw">Log in</a>';
+  $('foot').innerHTML=m==='login'?'New here? <a href="/signup" id="sw">Create an account</a><br>A guest? <a href="/#find">Find a couple\u2019s registry</a>':'Already have a registry? <a href="/login" id="sw">Log in</a>';
   if(push)history.replaceState(null,'',m==='login'?'/login':'/signup');
-  const sw=$('sw');if(sw)sw.onclick=e=>{e.preventDefault();setMode('login',true)};
+  const sw=$('sw');if(sw)sw.onclick=e=>{e.preventDefault();if(mode==='login')$('t-signup').click();else $('t-login').click()};
   setTimeout(()=>(m==='login'?$('l-email'):$('s-names')).focus(),0);
 }
 $('t-login').onclick=()=>setMode('login',true);
@@ -3720,6 +3726,21 @@ ADMIN_PAGE = ADMIN_PAGE.replace("</style></head>", r"""
 # Delivery address form, voucher pop-up and buy pop-up styling
 # ---------------------------------------------------------------------------
 FLOW_CSS = r"""
+.gift .buynow{display:block;width:100%;margin-top:10px;padding:11px;border:0;border-radius:7px;background:var(--accent);color:var(--accent-text);font-weight:700;cursor:pointer}
+.seg.choose{display:grid!important;grid-template-columns:1fr 1fr;gap:10px;background:none!important;padding:0!important;border:0;width:100%}
+.seg.choose button{text-align:left;padding:14px!important;border:2px solid var(--line)!important;border-radius:12px!important;background:var(--surface)!important;color:var(--text)!important;cursor:pointer}
+.seg.choose button[aria-selected=true]{border-color:var(--accent)!important;background:var(--wash)!important}
+.seg.choose b{display:block;font-size:1rem}.seg.choose small{display:block;color:var(--muted);font-weight:400;margin-top:2px}
+.seg.choose button[aria-selected=true] b::after{content:" \2713";color:var(--accent)}
+.vcard{display:grid;grid-template-columns:auto 1fr;gap:24px;align-items:center;margin:0 0 24px;padding:22px 26px;border-radius:16px;background:#294f42;color:#fffefa}
+.vcard .amt{font-family:var(--serif);font-size:3rem;line-height:1}.vcard h3{margin:0 0 4px;font-size:1.15rem}
+.vcard p{margin:6px 0 0;font-size:.88rem;opacity:.85}
+.vcard .bar{height:10px;margin-top:12px;border-radius:5px;background:rgba(255,255,255,.2);overflow:hidden}
+.vcard .bar i{display:block;height:100%;background:#d8bc82}
+.vcard a{color:inherit;font-weight:700}
+.shop{position:relative}
+.vbadge{position:absolute;top:4px;right:4px;display:flex;align-items:center;gap:3px;padding:3px 6px;border-radius:99px;background:#b0925d;color:#1d1608;font-size:.68rem;font-weight:800}
+@media(max-width:520px){.seg.choose,.vcard{grid-template-columns:1fr!important}}
 #buy,#voucher,#dlv{width:min(480px,94vw);max-height:92vh;overflow:auto;border:1px solid var(--line);border-radius:14px;padding:0;background:var(--surface);color:var(--text)}
 .bx{padding:24px;position:relative}.bx h2{margin:0 36px 6px 0;font-size:1.5rem}.bx>p{margin:0 0 14px;color:var(--muted)}
 .bx .close{position:absolute;right:12px;top:12px}
@@ -3778,13 +3799,20 @@ DASH_JS = r"""
 (function(){const $=id=>document.getElementById(id);let form,asked=false;
 const btn=document.createElement('button');btn.type='button';btn.className='ghost';btn.textContent='Delivery address';
 document.querySelector('.meta-row').appendChild(btn);
-const note=document.createElement('p');note.className='hint';document.querySelector('.stats').after(note);
+const card=document.createElement('section');card.className='vcard';card.setAttribute('aria-label','Superbalist voucher');
+card.innerHTML='<div><h3>Your Superbalist voucher</h3><div class="amt"></div><p>earned so far, of R750</p></div><div><b></b><div class="bar"><i></i></div><p></p><p><a href="https://superbalist.com" target="_blank" rel="noopener">Add Superbalist gifts</a></p></div>';
+document.querySelector('.stats').after(card);
+const rand=n=>'R'+Math.round(n).toLocaleString('en-US').replace(/,/g,' ');
 function open(){form=mkDelivery($('dlv-box'),state.delivery);$('dlv-err').textContent='';$('dlv').showModal()}
 btn.onclick=open;
 $('dlv-form').onsubmit=async e=>{e.preventDefault();const d=await api('/api/settings',{delivery:form.get()});
   if(d.error){$('dlv-err').textContent=d.error;return}$('dlv').close();window.toast('Delivery address saved');load()};
 new MutationObserver(()=>{
-  note.textContent='Superbalist voucher earned so far: '+state.voucher+' (5% on up to R15 000 of gifts).';
+  const spent=state.voucher_spent,left=Math.max(0,15000-spent);
+  card.querySelector('.amt').textContent=state.voucher;
+  card.querySelector('b').textContent=rand(spent)+' of R15 000 in Superbalist gifts bought';
+  card.querySelector('.bar i').style.width=Math.min(100,spent/150)+'%';
+  card.querySelector('.bar + p').textContent=left?'Guests can buy '+rand(left)+' more that counts towards your 5%.':'You have reached the maximum voucher.';
   if(!state.delivery&&!asked){asked=true;open()}
 }).observe($('grid'),{childList:true});
 })();
