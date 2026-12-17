@@ -64,6 +64,9 @@ EVERMORE_PHONE = os.environ.get("WR_DELIVERY_PHONE", "")
 VOUCHER_PARTNERS = (("Superbalist", "superbalist.com"), ("Incredible Connection", "incredible.co.za"),
                     ("Dial a Bed", "dialabed.co.za"))
 DIRECT_SHOPS = tuple(host for _, host in VOUCHER_PARTNERS)  # guests pay on this site; every other shop: they buy at the shop
+PRICE_HOURS = 24  # re-check each unbought gift's price this often
+PRICE_JUMP = 0.4  # a bigger change than this is flagged for the couple, not applied
+CRON_KEY = os.environ.get("WR_CRON_KEY", "")  # lets a scheduled task call /api/cron/prices?key=...
 HOLD_HOURS = 24  # how long a gift is kept for a guest who has gone to the shop
 VOUCHER_RATE, VOUCHER_CAP = 0.05, 15000  # 5% on the first R15 000 of gifts, per voucher shop
 HOST = "127.0.0.1"
@@ -1171,6 +1174,9 @@ def update_item(rid, item_id, fields):
                 if "price" in fields:
                     item["price"] = str(fields["price"]).strip()[:40]
                     item["amount"], item["currency"] = parse_price(item["price"])
+                    if "price_issue" in item:
+                        item.pop("price_issue")
+                        item["price_ok"] = time.time()
                 save_data(d)
                 return {"ok": True}
     return {"error": "Item not found."}
@@ -1321,6 +1327,93 @@ def vouchers(orders):
     return [{"shop": n, "spent": c / 100,
              "earned": money(int(round(min(c / 100, VOUCHER_CAP) * VOUCHER_RATE * 100)), "R")}
             for n, c in spent.items()]
+
+
+PRICE_RUN = threading.Lock()
+
+
+def refresh_price(rid, item_id):
+    """Re-reads one gift's price from the shop. True only if the saved price is now confirmed."""
+    with LOCK:
+        r = _reg(load_data(), rid)
+    item = next((i for i in r["items"] if i["id"] == item_id), None) if r else None
+    if item is None or item.get("bought"):
+        return False
+    url = item["url"]
+    try:  # slow network work happens outside the lock
+        found = takealot_preview(url) or get_preview(url)
+        price = str(found.get("price") or "").strip()[:40]
+        amount, currency = parse_price(price)
+    except Exception as e:
+        print(f"[price] {url}: {type(e).__name__}: {e}")
+        amount, currency, price = None, "", ""
+    with LOCK:
+        d = load_data()
+        r = _reg(d, rid)
+        item = next((i for i in r["items"] if i["id"] == item_id), None) if r else None
+        if item is None or item.get("bought"):
+            return False
+        item["price_checked"] = time.time()
+        old, ok = item.get("amount"), False
+        if not amount:
+            item["price_issue"] = "We could not read the shop's price. Please check it yourself."
+        elif old and (currency != item.get("currency") or abs(amount - old) > old * PRICE_JUMP):
+            item["price_issue"] = f"The shop page now shows {price}. Please check it, then edit the price."
+            item.pop("price_ok", None)  # a big change pauses on-site payment until the couple confirms
+        else:
+            item.update(price=price, amount=amount, currency=currency, price_ok=time.time())
+            item.pop("price_issue", None)
+            ok = True
+        save_data(d)
+    return ok
+
+
+def refresh_all_prices():
+    if not PRICE_RUN.acquire(blocking=False):
+        return
+    try:
+        with LOCK:
+            regs = load_data()["registries"]
+        due = [(r["id"], i["id"]) for r in regs if r.get("owner") for i in r["items"]
+               if not i.get("bought") and time.time() - i.get("price_checked", 0) > PRICE_HOURS * 3600]
+        for rid, item_id in due:
+            refresh_price(rid, item_id)
+            time.sleep(3)  # be gentle with the shops
+    finally:
+        PRICE_RUN.release()
+
+
+def price_loop():
+    while True:
+        try:
+            refresh_all_prices()
+        except Exception as e:
+            print(f"[price] run failed: {type(e).__name__}: {e}")
+        time.sleep(3600)
+
+
+def verify_prices(body, ip):
+    """Just before payment. Returns an error to show the guest, or None to carry on."""
+    if rate_limited(ip + "|price"):
+        return {"error": "Too many attempts. Please wait a minute and try again."}
+    ids = body.get("ids") if isinstance(body.get("ids"), list) else []
+    ids = list(dict.fromkeys(str(i) for i in ids))[:20]
+    with LOCK:
+        r = _public_reg(load_data(), str(body.get("slug", "")))
+    if r is None:
+        return None  # checkout() reports this
+    for item in [i for i in r["items"] if i["id"] in ids and is_direct(i) and not i.get("bought")]:
+        ok = refresh_price(r["id"], item["id"])
+        with LOCK:  # read again: the check above may have changed the item
+            item = next((i for i in _reg(load_data(), r["id"])["items"] if i["id"] == item["id"]), item)
+        if not ok and time.time() - item.get("price_ok", 0) > PRICE_HOURS * 3600:
+            return {"code": "price", "error": f'We can\u2019t confirm the current price of \u201c{item["title"]}\u201d, so it can\u2019t be paid for right now. Please remove it or try later.'}
+    with LOCK:
+        r = _public_reg(load_data(), str(body.get("slug", "")))
+    total = sum(int(round((i.get("amount") or 0) * 100)) for i in r["items"] if i["id"] in ids)
+    if total != body.get("expect_cents"):
+        return {"code": "price", "error": "A price has changed at the shop. Please check your new total before paying."}
+    return None
 
 
 def valid_date(text):
@@ -1563,7 +1656,7 @@ def guest_view(slug):
         items.append({
             "id": i["id"], "title": i["title"], "site": i.get("site", ""), "url": i["url"],
             "price": i.get("price", ""), "amount": i.get("amount"), "currency": i.get("currency", ""),
-            "has_image": bool(i.get("image")), "bought": bool(i.get("bought")),
+            "price_ok": i.get("price_ok"), "has_image": bool(i.get("image")), "bought": bool(i.get("bought")),
             "direct": is_direct(i), "held": held(i) and not i.get("bought"),
             "available": not i.get("bought") and not held(i) and (not is_direct(i) or i.get("amount") is not None),
         })
@@ -1892,6 +1985,8 @@ function render(){
     body.appendChild(name);
     if(it.site)body.appendChild(el('div','site',it.site));
     if(it.price)body.appendChild(el('div','price',it.price));
+    if(it.price_ok&&!it.bought)body.appendChild(el('div','site','Price checked '+new Date(it.price_ok*1000).toLocaleDateString('en-ZA',{day:'numeric',month:'short'})));
+    if(it.price_issue&&!it.bought){const w=el('div','pissue',it.price_issue);w.style.cssText='font-size:.8rem;color:var(--error)';body.appendChild(w)}
     if(it.held&&!it.bought)body.appendChild(el('div','site','A guest is buying this now'));
     if(it.direct&&it.amount==null&&!it.bought)body.appendChild(el('div','warn','Add a price so guests can buy this'));
     if(it.bought)body.appendChild(el('div','badge',it.bought_by?'Gifted by '+it.bought_by:'Gifted'));
@@ -2230,6 +2325,10 @@ __FAV__
 
 <button class="cartbar" id="cartbar" type="button" hidden></button>
 
+<dialog id="cnote" aria-labelledby="cn-title"><div class="bx">
+<h2 id="cn-title">A note from the couple</h2><p class="msg" id="cn-text"></p>
+<button class="primary" type="button" onclick="this.closest('dialog').close()">View the registry</button>
+</div></dialog>
 <div id="pending" role="status" hidden></div>
 <dialog id="buy" aria-labelledby="b-title"><div class="bx">
 <button class="close" id="b-x" type="button" aria-label="Close">&times;</button>
@@ -2267,6 +2366,7 @@ __FAV__
 <div id="v-cart">
 <h2 id="dtitle">Your gifts</h2>
 <div id="lines"></div>
+<div class="error" id="cnotice" role="alert"></div>
 <div class="total"><span>Total</span><span id="ctotal"></span></div>
 <div class="error" id="cwarn" hidden>These gifts are in different currencies. Please pay for them separately.</div>
 <button class="primary wide" id="tocheckout" type="button">Continue to checkout</button>
@@ -2342,7 +2442,7 @@ async function load(){
   data=await r.json();
   cart=cart.filter(id=>{const i=byId(id);return i&&i.available&&i.direct});
   saveCart();
-  if(first){first=false;if(data.items.length&&!data.items.some(i=>!i.bought))filter='all'}
+  if(first){first=false;const n=(data.message||'').trim();if(n){$('cn-text').textContent=n;$('cnote').showModal()}if(data.items.length&&!data.items.some(i=>!i.bought))filter='all'}
   render();paintPending();
 }
 
@@ -2363,6 +2463,7 @@ function card(it){
   const gb=el('div','gb');
   const nm=el('button','name',it.title);nm.type='button';nm.onclick=()=>openQV(it.id);
   gb.append(nm,el('div','price',it.amount!=null?it.price:'Price not set'));
+  if(it.price_ok&&!it.bought)gb.appendChild(el('small','checked','Price checked '+new Date(it.price_ok*1000).toLocaleDateString('en-ZA',{day:'numeric',month:'short'})));
   if(!it.bought&&(it.available||holds[it.id])){
     const bb=el('button','buynow',holds[it.id]?'Mark as bought':'Buy now');bb.type='button';
     bb.onclick=()=>{if(!it.direct){openBuy(it.id);return}if(!cart.includes(it.id))toggle(it.id);openCart()};
@@ -2473,6 +2574,7 @@ for(const d of ['dlg','qv'])$(d).addEventListener('click',e=>{if(e.target===$(d)
 $('dlg').addEventListener('close',renderBar);
 $('qv').addEventListener('close',renderBar);
 $('tocheckout').onclick=()=>{
+  $('cnotice').textContent='';
   const c=cartInfo();
   $('pay').textContent='Pay '+money(c.sum,c.cur);
   $('derr').textContent='';$('perr').textContent='';
@@ -2521,11 +2623,12 @@ $('v-pay').addEventListener('submit',async ev=>{
   $('pay').disabled=true;$('perr').className='';$('perr').textContent='Processing payment\u2026';
   try{
     const r=await fetch('/api/guest/checkout',{method:'POST',headers:{'X-Registry':'1','Content-Type':'application/json'},body:JSON.stringify({
-      slug:SLUG,ids:c.items.map(i=>i.id),name:$('g-name').value,email:$('g-email').value,message:$('g-msg').value,
+      slug:SLUG,ids:c.items.map(i=>i.id),expect_cents:Math.round(c.sum*100),name:$('g-name').value,email:$('g-email').value,message:$('g-msg').value,
       card:{number:num,expiry:$('c-exp').value,cvc:$('c-cvc').value}})});
     const d=await r.json();
     if(d.error){
       $('perr').className='error';$('perr').textContent=d.error;
+      if(d.code==='price'){await load();renderCart();$('cnotice').textContent=d.error;showView('cart');setStep(0)}
       if(d.code==='unavailable'){await load();renderCart();showView('cart');setStep(0)}
       return;
     }
@@ -3741,6 +3844,9 @@ ADMIN_PAGE = ADMIN_PAGE.replace("</style></head>", r"""
 # Delivery address form, voucher pop-up and buy pop-up styling
 # ---------------------------------------------------------------------------
 FLOW_CSS = r"""
+.auth-card form[hidden]{display:none}
+#cnote{width:min(440px,92vw);max-height:85vh;overflow:auto;border:1px solid var(--line);border-radius:14px;padding:0;background:var(--surface);color:var(--text);text-align:center}
+#cnote .msg{font-family:var(--serif);font-size:1.2rem;color:var(--text);white-space:pre-line;margin:14px 0 20px}
 .gift .buynow{display:block;width:100%;margin-top:10px;padding:11px;border:0;border-radius:7px;background:var(--accent);color:var(--accent-text);font-weight:700;cursor:pointer}
 .seg.choose{display:grid!important;grid-template-columns:1fr 1fr;gap:10px;background:none!important;padding:0!important;border:0;width:100%}
 .seg.choose button{text-align:left;padding:14px!important;border:2px solid var(--line)!important;border-radius:12px!important;background:var(--surface)!important;color:var(--text)!important;cursor:pointer}
@@ -4741,6 +4847,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"email": ctx["email"] if ctx else None})
         if path == "/api/find":
             return self._json(find_registries((qs.get("q") or [""])[0][:80], self._ip()))
+        if path == "/api/cron/prices":
+            key = (qs.get("key") or [""])[0]
+            if not CRON_KEY or not hmac.compare_digest(key.encode(), CRON_KEY.encode()):
+                return self._json({"error": "Not found."}, 404)
+            threading.Thread(target=refresh_all_prices, daemon=True).start()
+            return self._json({"ok": True})
         if path == "/api/guest/delivery":
             return self._json(guest_delivery((qs.get("slug") or [""])[0], self._ip()))
         if path == "/api/guest/registry":
@@ -4820,7 +4932,7 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/api/guest/hold", "/api/guest/release", "/api/guest/bought"):
             return self._json(guest_gift(path.rsplit("/", 1)[1], data, self._ip()))
         if path == "/api/guest/checkout":
-            return self._json(checkout(data, self._ip()))
+            return self._json(verify_prices(data, self._ip()) or checkout(data, self._ip()))
 
         ctx = self._auth()
         if not ctx:
@@ -4882,6 +4994,7 @@ def main():
         print(f"  Data saved in   : {DATA_FILE}  (contains accounts: keep it private and back it up)")
     print("  Forgot a password?  python wedding_registry.py --reset-password someone@example.com")
     print("Press Ctrl+C to stop.")
+    threading.Thread(target=price_loop, daemon=True).start()
     if not PUBLIC_URL:
         threading.Timer(0.6, lambda: webbrowser.open(BASE_URL)).start()
     try:
