@@ -61,9 +61,11 @@ BRAND = "Evermore"
 # Example: "12 Example Road\nSandton\nJohannesburg\nGauteng\n2196". The option stays off while empty.
 EVERMORE_ADDRESS = os.environ.get("WR_DELIVERY_ADDRESS", "")
 EVERMORE_PHONE = os.environ.get("WR_DELIVERY_PHONE", "")
-DIRECT_SHOPS = ("superbalist.com",)  # guests pay on this site; every other shop: they buy at the shop
+VOUCHER_PARTNERS = (("Superbalist", "superbalist.com"), ("Incredible Connection", "incredible.co.za"),
+                    ("Dial a Bed", "dialabed.co.za"))
+DIRECT_SHOPS = tuple(host for _, host in VOUCHER_PARTNERS)  # guests pay on this site; every other shop: they buy at the shop
 HOLD_HOURS = 24  # how long a gift is kept for a guest who has gone to the shop
-VOUCHER_RATE, VOUCHER_CAP = 0.05, 15000  # 5% on the first R15 000 of Superbalist gifts
+VOUCHER_RATE, VOUCHER_CAP = 0.05, 15000  # 5% on the first R15 000 of gifts, per voucher shop
 HOST = "127.0.0.1"
 PORT = int(_arg("--port", os.environ.get("PORT", "8766")))
 # Set WR_PUBLIC_URL (for example https://registry.example.com) when the app is online behind HTTPS.
@@ -1302,13 +1304,23 @@ def guest_gift(action, body, ip):
     return {"ok": True}
 
 
-def superbalist_spent(orders):
-    return sum(o["total_cents"] for o in orders if o.get("direct") and o.get("currency") == "R") / 100
+def partner_of(url):
+    host = (urllib.parse.urlparse(url).hostname or "").lower()
+    return next((n for n, h in VOUCHER_PARTNERS if host == h or host.endswith("." + h)), "")
 
 
-def voucher_value(orders):
-    spent = superbalist_spent(orders)
-    return money(int(round(min(spent, VOUCHER_CAP) * VOUCHER_RATE * 100)), "R")
+def vouchers(orders):
+    spent = {name: 0 for name, _ in VOUCHER_PARTNERS}
+    for o in orders:
+        if o.get("direct") and o.get("currency") == "R":
+            for i in o["items"]:
+                if "shop" in i:
+                    spent[i["shop"]] = spent.get(i["shop"], 0) + i["cents"]
+                else:  # orders placed before other shops were added were all Superbalist
+                    spent["Superbalist"] += o["total_cents"] / len(o["items"])
+    return [{"shop": n, "spent": c / 100,
+             "earned": money(int(round(min(c / 100, VOUCHER_CAP) * VOUCHER_RATE * 100)), "R")}
+            for n, c in spent.items()]
 
 
 def valid_date(text):
@@ -1534,7 +1546,7 @@ def admin_view(ctx):
         "title": r["title"], "message": r["message"], "date": r["date"], "listed": r["listed"],
         "items": [dict(i, direct=is_direct(i), held=held(i), hold=None) for i in r["items"]],
         "orders": r["orders"], "email": ctx["email"], "delivery": r.get("delivery"),
-        "voucher": voucher_value(r["orders"]), "voucher_spent": superbalist_spent(r["orders"]),
+        "vouchers": vouchers(r["orders"]),
         "raised": " + ".join(money(c, cur) for cur, c in totals.items()) or "0",
         "guest_url": f"{public_base()}/r/{r['slug']}",
     }
@@ -1633,7 +1645,8 @@ def checkout(body, ip):
             "ref": "WR-" + uuid.uuid4().hex[:6].upper(),
             "time": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
             "guest": name, "email": email, "message": message,
-            "items": [{"id": c["id"], "title": c["title"], "price": c.get("price", "")} for c in chosen],
+            "items": [{"id": c["id"], "title": c["title"], "price": c.get("price", ""),
+                       "shop": partner_of(c["url"]), "cents": int(round(c["amount"] * 100))} for c in chosen],
             "currency": currency, "total_cents": cents, "total": money(cents, currency),
             "payment": f'{payment["brand"]} ending {payment["last4"]}',
             "status": "paid (test)", "direct": True,
@@ -3008,6 +3021,8 @@ SHOPS = [
     ("Coricraft", "www.coricraft.co.za"),
     ("Weylandts", "www.weylandts.co.za"),
     ("Superbalist", "superbalist.com"),
+    ("Incredible Connection", "www.incredible.co.za"),
+    ("Dial a Bed", "www.dialabed.co.za"),
     ("Builders", "www.builders.co.za"),
     ("Leroy Merlin", "leroymerlin.co.za"),
     ("Cape Union Mart", "www.capeunionmart.co.za"),
@@ -3210,7 +3225,7 @@ __FAV__
 <div class="sec-head"><h2>From first link to thank-you list, in three steps.</h2><p>No spreadsheets, no store lock-in, nothing for your guests to sign up for.</p></div>
 <div class="steps">
 <div class="step"><div class="n">01</div><h3>Add what you love</h3><p>Paste a product link, drag a product in, or use the browser extension. Pictures and prices are picked up for you.</p></div>
-<div class="step"><div class="n">02</div><h3>Share your link</h3><p>Send guests your link. They buy at the shop using your delivery address, or right here for Superbalist.</p></div>
+<div class="step"><div class="n">02</div><h3>Share your link</h3><p>Send guests your link. They buy at the shop using your delivery address, or right here for Superbalist, Incredible Connection and Dial a Bed.</p></div>
 <div class="step"><div class="n">03</div><h3>See every gift</h3><p>Each gift is marked as chosen so nobody doubles up, and every order arrives with the guest&rsquo;s message.</p></div>
 </div></div></section>
 
@@ -3732,15 +3747,16 @@ FLOW_CSS = r"""
 .seg.choose button[aria-selected=true]{border-color:var(--accent)!important;background:var(--wash)!important}
 .seg.choose b{display:block;font-size:1rem}.seg.choose small{display:block;color:var(--muted);font-weight:400;margin-top:2px}
 .seg.choose button[aria-selected=true] b::after{content:" \2713";color:var(--accent)}
-.vcard{display:grid;grid-template-columns:auto 1fr;gap:24px;align-items:center;margin:0 0 24px;padding:22px 26px;border-radius:16px;background:#294f42;color:#fffefa}
-.vcard .amt{font-family:var(--serif);font-size:3rem;line-height:1}.vcard h3{margin:0 0 4px;font-size:1.15rem}
-.vcard p{margin:6px 0 0;font-size:.88rem;opacity:.85}
-.vcard .bar{height:10px;margin-top:12px;border-radius:5px;background:rgba(255,255,255,.2);overflow:hidden}
-.vcard .bar i{display:block;height:100%;background:#d8bc82}
-.vcard a{color:inherit;font-weight:700}
+.vcard{margin:0 0 24px;padding:18px 24px;border:1px solid var(--line);border-radius:14px;background:var(--surface);box-shadow:var(--shadow)}
+.vcard h3{margin:0;font-size:1rem}.vcard p{margin:2px 0 0;font-size:.85rem;color:var(--muted)}
+.vrows{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;margin-top:14px}
+.vrows b{display:block;font-family:var(--serif);font-size:1.6rem;font-weight:600}
+.vrows span{display:block;font-size:.85rem}.vrows small{color:var(--muted)}
+.vrows .bar{height:4px;margin:6px 0;border-radius:2px;background:var(--line);overflow:hidden}
+.vrows .bar i{display:block;height:100%;background:var(--brass)}
 .shop{position:relative}
 .vbadge{position:absolute;top:4px;right:4px;display:flex;align-items:center;gap:3px;padding:3px 6px;border-radius:99px;background:#b0925d;color:#1d1608;font-size:.68rem;font-weight:800}
-@media(max-width:520px){.seg.choose,.vcard{grid-template-columns:1fr!important}}
+@media(max-width:520px){.seg.choose,.vrows{grid-template-columns:1fr!important}}
 #buy,#voucher,#dlv{width:min(480px,94vw);max-height:92vh;overflow:auto;border:1px solid var(--line);border-radius:14px;padding:0;background:var(--surface);color:var(--text)}
 .bx{padding:24px;position:relative}.bx h2{margin:0 36px 6px 0;font-size:1.5rem}.bx>p{margin:0 0 14px;color:var(--muted)}
 .bx .close{position:absolute;right:12px;top:12px}
@@ -3781,8 +3797,8 @@ window.mkDelivery=function(box,value){
 };
 """
 VOUCHER_HTML = """<dialog id="voucher" aria-labelledby="v-h"><div class="bx">
-<p class="vbig">5% back</p><h2 id="v-h">Get a Superbalist voucher</h2>
-<p>Add Superbalist gifts to your registry. You receive a voucher worth 5% of all gifts guests buy from Superbalist through __BRAND__, on up to R15 000 of gifts (a voucher of up to R750).</p>
+<p class="vbig">5% back</p><h2 id="v-h">Earn shop vouchers</h2>
+<p>Add gifts from Superbalist, Incredible Connection or Dial a Bed. Each shop gives you a voucher worth 5% of the gifts guests buy from it through __BRAND__, on up to R15 000 of gifts per shop (up to R750 each).</p>
 <button class="primary" type="button" onclick="this.closest('dialog').close()">Start my registry</button>
 </div></dialog>"""
 AUTH_FLOW_JS = r"""
@@ -3799,8 +3815,8 @@ DASH_JS = r"""
 (function(){const $=id=>document.getElementById(id);let form,asked=false;
 const btn=document.createElement('button');btn.type='button';btn.className='ghost';btn.textContent='Delivery address';
 document.querySelector('.meta-row').appendChild(btn);
-const card=document.createElement('section');card.className='vcard';card.setAttribute('aria-label','Superbalist voucher');
-card.innerHTML='<div><h3>Your Superbalist voucher</h3><div class="amt"></div><p>earned so far, of R750</p></div><div><b></b><div class="bar"><i></i></div><p></p><p><a href="https://superbalist.com" target="_blank" rel="noopener">Add Superbalist gifts</a></p></div>';
+const card=document.createElement('section');card.className='vcard';card.setAttribute('aria-label','Your vouchers');
+card.innerHTML='<h3>Your vouchers</h3><p>5% back from each shop, on up to R15 000 of gifts (R750 per shop).</p><div class="vrows"></div>';
 document.querySelector('.stats').after(card);
 const rand=n=>'R'+Math.round(n).toLocaleString('en-US').replace(/,/g,' ');
 function open(){form=mkDelivery($('dlv-box'),state.delivery);$('dlv-err').textContent='';$('dlv').showModal()}
@@ -3808,11 +3824,15 @@ btn.onclick=open;
 $('dlv-form').onsubmit=async e=>{e.preventDefault();const d=await api('/api/settings',{delivery:form.get()});
   if(d.error){$('dlv-err').textContent=d.error;return}$('dlv').close();window.toast('Delivery address saved');load()};
 new MutationObserver(()=>{
-  const spent=state.voucher_spent,left=Math.max(0,15000-spent);
-  card.querySelector('.amt').textContent=state.voucher;
-  card.querySelector('b').textContent=rand(spent)+' of R15 000 in Superbalist gifts bought';
-  card.querySelector('.bar i').style.width=Math.min(100,spent/150)+'%';
-  card.querySelector('.bar + p').textContent=left?'Guests can buy '+rand(left)+' more that counts towards your 5%.':'You have reached the maximum voucher.';
+  const rows=card.querySelector('.vrows');rows.textContent='';
+  for(const v of state.vouchers){
+    const d=document.createElement('div');
+    d.innerHTML='<span></span><b></b><div class="bar"><i></i></div><small></small>';
+    d.querySelector('span').textContent=v.shop;d.querySelector('b').textContent=v.earned;
+    d.querySelector('i').style.width=Math.min(100,v.spent/150)+'%';
+    d.querySelector('small').textContent=rand(v.spent)+' of R15 000 bought';
+    rows.appendChild(d);
+  }
   if(!state.delivery&&!asked){asked=true;open()}
 }).observe($('grid'),{childList:true});
 })();
