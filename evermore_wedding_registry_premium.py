@@ -31,6 +31,7 @@ import os
 import re
 import secrets
 import socket
+import sqlite3
 import ssl
 import sys
 import threading
@@ -691,6 +692,7 @@ def get_preview(link, note=None):
 APP_DIR = Path(__file__).resolve().parent
 DATA_FILE = APP_DIR / "registry.json"
 IMG_DIR = APP_DIR / "registry_images"
+PURCHASE_DB = APP_DIR / "purchases.db"
 LOCK = threading.Lock()
 RATE_LOCK = threading.Lock()
 RATE = {}
@@ -749,6 +751,7 @@ def init_storage():
     def make(conn):
         conn.execute("CREATE TABLE IF NOT EXISTS kv (key text PRIMARY KEY, value text NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS images (name text PRIMARY KEY, data bytea NOT NULL)")
+        conn.execute(PURCHASES_TABLE)
 
     _db_run(make)
 
@@ -760,12 +763,98 @@ def _db_read_data():
     return _db_run(work)
 
 
-def _db_write_data(text):
+def _db_write_data(text, purchases=()):
     def work(conn):
         conn.execute(
             "INSERT INTO kv (key, value) VALUES ('data', %s) "
             "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value", (text,))
+        # Same transaction: a purchase is never saved without its log row, or the other way round.
+        if purchases:
+            with conn.cursor() as cur:
+                cur.executemany(_insert_purchase("%s"), purchases)
     _db_run(work)
+
+
+# ---------------------------------------------------------------------------
+# PURCHASE LOG: one row per gift bought, in the "purchases" table.
+#   With DATABASE_URL: in your PostgreSQL database. Without it: in purchases.db (SQLite).
+# Rows are only ever added, so the history stays even if a gift is later marked as available.
+# through_site = true means the guest paid on this site (voucher shops).
+# ---------------------------------------------------------------------------
+PURCHASE_COLS = ("order_ref", "item_id", "bought_at", "registry_id", "registry_slug", "couple",
+                 "item_title", "item_url", "shop", "amount_cents", "currency", "through_site",
+                 "voucher_shop", "voucher_cents", "guest_name", "guest_email", "message",
+                 "payment", "status")
+PURCHASES_TABLE = """CREATE TABLE IF NOT EXISTS purchases (
+    order_ref text NOT NULL, item_id text NOT NULL, bought_at timestamptz NOT NULL,
+    registry_id text NOT NULL, registry_slug text, couple text,
+    item_title text, item_url text, shop text,
+    amount_cents bigint NOT NULL, currency text, through_site boolean NOT NULL,
+    voucher_shop text, voucher_cents bigint NOT NULL,
+    guest_name text, guest_email text, message text, payment text, status text,
+    PRIMARY KEY (order_ref, item_id))"""
+
+
+def _insert_purchase(mark):
+    return (f"INSERT INTO purchases ({', '.join(PURCHASE_COLS)}) "
+            f"VALUES ({', '.join([mark] * len(PURCHASE_COLS))}) ON CONFLICT (order_ref, item_id) DO NOTHING")
+
+
+def purchase_rows(r):
+    """Every gift in this registry's orders, as rows for the purchases table.
+
+    The voucher amount follows vouchers(): VOUCHER_RATE of each shop's gifts, up to VOUCHER_CAP.
+    """
+    rows, spent = [], {}
+    by_id = {i["id"]: i for i in r["items"]}
+    for o in r["orders"]:
+        direct = bool(o.get("direct"))
+        for i in o["items"]:
+            item = by_id.get(i["id"], {})  # may have been removed from the registry since
+            url = item.get("url", "")
+            cents = int(i.get("cents", round(o["total_cents"] / len(o["items"]))))
+            partner, earned = "", 0
+            if direct and o.get("currency") == "R":
+                partner = i.get("shop", "Superbalist")
+                if partner:
+                    before = spent.get(partner, 0)
+                    spent[partner] = before + cents
+                    cap = VOUCHER_CAP * 100
+                    earned = (int(round(min(before + cents, cap) * VOUCHER_RATE))
+                              - int(round(min(before, cap) * VOUCHER_RATE)))
+            shop = partner or item.get("site") or urllib.parse.urlparse(url).hostname or ""
+            rows.append((o["ref"], i["id"], o["time"], r["id"], r.get("slug", ""), r.get("names", ""),
+                         i.get("title", ""), url, shop, cents, o.get("currency", ""), direct,
+                         partner, earned, o.get("guest", ""), o.get("email", ""), o.get("message", ""),
+                         o.get("payment", ""), o.get("status", "")))
+    return rows
+
+
+def _log_purchases_local(rows):
+    conn = sqlite3.connect(str(PURCHASE_DB), timeout=10)
+    try:
+        with conn:
+            conn.execute(PURCHASES_TABLE)
+            conn.executemany(_insert_purchase("?"), rows)
+    finally:
+        conn.close()
+    try:
+        os.chmod(PURCHASE_DB, 0o600)  # guest names and emails: keep it private to you
+    except OSError:
+        pass
+
+
+def sync_purchase_log():
+    """At start-up: add any earlier order that is not in the purchases table yet."""
+    rows = [row for r in load_data()["registries"] for row in purchase_rows(r)]
+    if USE_DB:
+        def work(conn):
+            with conn.cursor() as cur:
+                cur.executemany(_insert_purchase("%s"), rows)
+        if rows:
+            _db_run(work)
+    else:
+        _log_purchases_local(rows)
 
 
 def image_store(name, body):
@@ -820,6 +909,7 @@ def migrate_to_db():
     text = DATA_FILE.read_text(encoding="utf-8")
     json.loads(text)  # make sure it is valid before storing it
     _db_write_data(text)
+    sync_purchase_log()
     count = 0
     if IMG_DIR.is_dir():
         for f in sorted(IMG_DIR.iterdir()):
@@ -951,9 +1041,9 @@ def load_data():
     return d
 
 
-def save_data(d):
+def save_data(d, purchases=()):
     if USE_DB:
-        _db_write_data(json.dumps(d, ensure_ascii=False))
+        _db_write_data(json.dumps(d, ensure_ascii=False), purchases)
         return
     tmp = DATA_FILE.with_suffix(".tmp")
     with open(tmp, "w", encoding="utf-8") as f:
@@ -963,6 +1053,11 @@ def save_data(d):
     except OSError:
         pass
     os.replace(tmp, DATA_FILE)
+    if purchases:
+        try:
+            _log_purchases_local(purchases)
+        except sqlite3.Error as e:  # the order is saved; sync_purchase_log() adds it at next start
+            print(f"Could not write to {PURCHASE_DB.name}: {e}")
 
 
 def _reg(d, rid):
@@ -1306,7 +1401,8 @@ def guest_gift(action, body, ip):
         })
         item["bought"], item["bought_by"] = True, name
         item.pop("hold", None)
-        save_data(d)
+        ref = r["orders"][-1]["ref"]
+        save_data(d, [row for row in purchase_rows(r) if row[0] == ref])
     return {"ok": True}
 
 
@@ -1444,6 +1540,8 @@ def update_settings(rid, fields):
             r["delivery"] = delivery
         if "listed" in fields:
             r["listed"] = bool(fields["listed"])
+        if fields.get("tour_done"):
+            r.pop("tour", None)
         save_data(d)
     return {"ok": True}
 
@@ -1558,12 +1656,12 @@ def signup(body, ip):
         legacy = next((r for r in d["registries"] if r.get("owner") is None), None)
         slug = make_slug(d, names)
         if legacy:  # the first account adopts a registry from the single-registry version
-            legacy.update(owner=uid, slug=slug, names=names, date=date, delivery=delivery)
+            legacy.update(owner=uid, slug=slug, names=names, date=date, delivery=delivery, tour=True)
         else:
             d["registries"].append({
                 "id": uuid.uuid4().hex, "slug": slug, "owner": uid, "names": names, "date": date,
                 "listed": True, "title": f"{names}\u2019s registry", "message": "",
-                "items": [], "orders": [], "delivery": delivery,
+                "items": [], "orders": [], "delivery": delivery, "tour": True,
             })
         sid = _new_session(d, uid)
         save_data(d)
@@ -1639,7 +1737,7 @@ def admin_view(ctx):
         "title": r["title"], "message": r["message"], "date": r["date"], "listed": r["listed"],
         "items": [dict(i, direct=is_direct(i), held=held(i), hold=None) for i in r["items"]],
         "orders": r["orders"], "email": ctx["email"], "delivery": r.get("delivery"),
-        "vouchers": vouchers(r["orders"]),
+        "vouchers": vouchers(r["orders"]), "tour": bool(r.get("tour")),
         "raised": " + ".join(money(c, cur) for cur, c in totals.items()) or "0",
         "guest_url": f"{public_base()}/r/{r['slug']}",
     }
@@ -1652,12 +1750,15 @@ def guest_view(slug):
     if r is None:
         return None
     items = []
+    spent = {v["shop"]: v["spent"] for v in vouchers(r["orders"])}
     for i in r["items"]:
         items.append({
             "id": i["id"], "title": i["title"], "site": i.get("site", ""), "url": i["url"],
             "price": i.get("price", ""), "amount": i.get("amount"), "currency": i.get("currency", ""),
             "price_ok": i.get("price_ok"), "has_image": bool(i.get("image")), "bought": bool(i.get("bought")),
             "direct": is_direct(i), "held": held(i) and not i.get("bought"),
+            "voucher": (is_direct(i) and i.get("currency") == "R"
+                        and spent.get(partner_of(i["url"]), 0) < VOUCHER_CAP),
             "available": not i.get("bought") and not held(i) and (not is_direct(i) or i.get("amount") is not None),
         })
     return {"title": r["title"], "message": r["message"], "date": r["date"], "items": items}
@@ -1749,7 +1850,7 @@ def checkout(body, ip):
             c["bought"] = True
             c["bought_by"] = name
         r["orders"].append(order)
-        save_data(d)
+        save_data(d, [row for row in purchase_rows(r) if row[0] == order["ref"]])
     return {"ok": True, "order": {k: order[k] for k in ("ref", "total", "items", "payment")}}
 
 
@@ -2425,6 +2526,12 @@ function money(v,cur){
   return !cur?t:(cur.length===1?cur+t:cur+' '+t);
 }
 function el(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n}
+function vbadge(){
+  const b=el('span','vbadge');b.title='Voucher gift';
+  b.innerHTML='<svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 6h18v4a2 2 0 000 4v4H3v-4a2 2 0 000-4z"/></svg>5%';
+  return b;
+}
+const VNOTE='The couple receive a 5% voucher when this gift is bought here.';
 const byId=id=>data.items.find(i=>i.id===id);
 function cartInfo(){
   const items=cart.map(byId).filter(Boolean);
@@ -2453,6 +2560,7 @@ function card(it){
   const pic=el('button','pic');pic.type='button';pic.setAttribute('aria-label','View details: '+it.title);pic.onclick=()=>openQV(it.id);
   if(it.has_image){const img=el('img');img.alt='';img.loading='lazy';img.src='/img/'+it.id;pic.appendChild(img)}else pic.appendChild(el('span','noimg','No picture'));
   media.appendChild(pic);
+  if(it.direct)media.appendChild(vbadge());
   if(it.bought)media.appendChild(el('span','tag','Chosen'));
   else if(it.held)media.appendChild(el('span','tag',holds[it.id]?'Waiting for you':'Being bought'));
   else if(it.available&&it.direct){
@@ -2464,6 +2572,7 @@ function card(it){
   const nm=el('button','name',it.title);nm.type='button';nm.onclick=()=>openQV(it.id);
   gb.append(nm,el('div','price',it.amount!=null?it.price:'Price not set'));
   if(it.price_ok&&!it.bought)gb.appendChild(el('small','checked','Price checked '+new Date(it.price_ok*1000).toLocaleDateString('en-ZA',{day:'numeric',month:'short'})));
+  if(it.voucher&&!it.bought)gb.appendChild(el('small','vnote',VNOTE));
   if(!it.bought&&(it.available||holds[it.id])){
     const bb=el('button','buynow',holds[it.id]?'Mark as bought':'Buy now');bb.type='button';
     bb.onclick=()=>{if(!it.direct){openBuy(it.id);return}if(!cart.includes(it.id))toggle(it.id);openCart()};
@@ -2520,6 +2629,8 @@ function fillQV(){
   const d=el('div','qv-info');
   d.appendChild(el('h2','',it.title));
   d.appendChild(el('div','qv-price',it.amount!=null?it.price:'Price not set'));
+  if(it.direct)m.appendChild(vbadge());
+  if(it.voucher&&!it.bought)d.appendChild(el('p','vnote',VNOTE));
   if(it.site){const a=el('a','qv-shop','View at '+it.site+' \u2197');a.href=it.url;a.target='_blank';a.rel='noopener';d.appendChild(a)}
   const inCart=cart.includes(it.id);
   if(it.bought)d.appendChild(el('p','qv-note','This gift has already been chosen by another guest.'));
@@ -2559,6 +2670,7 @@ function renderCart(){
     const t=el('div','t');t.append(el('b','',it.title),el('span','',it.price));
     const rm=el('button','rm','\u00d7');rm.type='button';rm.setAttribute('aria-label','Remove '+it.title);
     rm.onclick=()=>{toggle(it.id)};
+    if(it.voucher)t.appendChild(el('small','vnote','The couple receive a 5% voucher for this gift.'));
     row.append(t,rm);box.appendChild(row);
   }
   $('ctotal').textContent=c.mixed?'\u2014':money(c.sum,c.cur);
@@ -2672,17 +2784,30 @@ async function openBuy(id){
     const b=el('button','ghost','Copy');b.type='button';b.setAttribute('aria-label','Copy '+label);b.onclick=()=>copy(value,b);
     row.append(t,b);$('b-addr').appendChild(row);
   }
+  if(holds[id])$('b-step3').scrollIntoView({block:'nearest'});
 }
 $('b-all').onclick=()=>copy(lines.map(l=>l[1]).join('\n'),$('b-all'));
+let wentShop=false,leftPage=false;
+function backFromShop(){
+  if(document.hidden||!wentShop||!leftPage||!holds[buyId])return;
+  wentShop=leftPage=false;
+  if($('buy').open)$('buy').close();  /* closing shows the bubble */
+  else paintPending();
+}
 $('b-shop').onclick=async e=>{
-  const id=buyId;
+  const id=buyId;wentShop=true;leftPage=false;
   const d=await post('hold',{id,token:holds[id]});
-  if(d.error){$('b-err').textContent=d.error;await load();return}
-  holds[id]=d.token;saveHolds();$('b-release').hidden=false;await load();
+  if(d.error){wentShop=false;$('b-err').textContent=d.error;await load();return}
+  holds[id]=d.token;saveHolds();$('b-release').hidden=false;await load();backFromShop();
 };
-$('b-release').onclick=async()=>{
-  await post('release',{id:buyId,token:holds[buyId]});delete holds[buyId];saveHolds();$('buy').close();await load();
-};
+async function release(id){
+  try{
+    const d=await post('release',{id,token:holds[id]});
+    if(d.error){say(d.error);return}
+  }catch(e){say('Something went wrong. Please try again.');return}
+  delete holds[id];saveHolds();if($('buy').open)$('buy').close();await load();paintPending();
+}
+$('b-release').onclick=()=>release(buyId);
 $('b-form').onsubmit=async e=>{
   e.preventDefault();$('b-done').disabled=true;
   try{
@@ -2700,14 +2825,15 @@ function paintPending(){
   for(const id in holds){const i=byId(id);if(!i||i.bought){delete holds[id];saveHolds()}}
   const ids=Object.keys(holds),box=$('pending');box.hidden=!ids.length;box.textContent='';
   if(!ids.length)return;
-  const b=el('button','primary','Mark as bought');b.type='button';b.onclick=()=>openBuy(ids[0]);
-  box.append(el('span','','Did you buy “'+byId(ids[0]).title+'”?'),b);
+  const id=holds[buyId]?buyId:ids[0];  /* ask about the gift just visited */
+  const b=el('button','primary','Mark as bought');b.type='button';b.onclick=()=>openBuy(id);
+  const no=el('button','ghost','I didn’t buy it');no.type='button';no.onclick=()=>release(id);
+  const acts=el('div','acts');acts.append(b,no);
+  box.append(el('span','','Did you buy “'+byId(id).title+'”?'),acts);
 }
 document.addEventListener('visibilitychange',()=>{
-  if(!document.hidden&&$('buy').open&&holds[buyId]){
-    $('b-sub').textContent='Welcome back. If you bought it, finish step 3 below.';
-    $('b-step3').scrollIntoView({behavior:'smooth'});
-  }
+  if(document.hidden){if(wentShop)leftPage=true}
+  else backFromShop();
 });
 load();
 </script></body></html>
@@ -3097,7 +3223,7 @@ share.addEventListener('click',()=>{
 });
 $('copy').addEventListener('click',markShared);
 $('message').addEventListener('input',()=>{if(typeof state!=='undefined'){state.message=$('message').value;paintOb()}});
-new MutationObserver(paintOb).observe(grid,{childList:true});
+new MutationObserver(paintOb).observe($('s-items'),{childList:true});
 })();
 """
 
@@ -3877,6 +4003,12 @@ FLOW_CSS = r"""
 #b-done,#b-release{margin:6px 6px 0 0}
 #pending{position:fixed;left:12px;right:12px;bottom:12px;margin:auto;max-width:560px;z-index:30;display:flex;gap:12px;align-items:center;justify-content:space-between;background:var(--surface);border:2px solid var(--brass);border-radius:12px;padding:12px 16px;box-shadow:var(--shadow-lg)}
 #pending[hidden]{display:none}
+#pending{flex-wrap:wrap}
+#pending .acts{display:flex;gap:8px;flex-wrap:wrap}
+#pending .acts button{width:auto;margin:0}
+.vnote{display:block;margin:6px 0 0;font-size:.78rem;line-height:1.4;color:var(--muted)}
+.gift .media .vbadge,.qv-media .vbadge{top:10px;right:10px;z-index:2}
+.qv-media{position:relative}
 fieldset.dform{border:0;padding:0;margin:14px 0}
 .vbig{font-family:var(--serif);font-size:3.4rem;color:var(--accent);line-height:1;margin:0 0 8px}
 """
@@ -3940,7 +4072,78 @@ new MutationObserver(()=>{
     rows.appendChild(d);
   }
   if(!state.delivery&&!asked){asked=true;open()}
-}).observe($('grid'),{childList:true});
+}).observe($('s-items'),{childList:true});
+})();
+"""
+
+
+# Getting-started tour: bubbles that point at the real buttons. Edit TOUR below to change the wording.
+TOUR_CSS = r"""
+#tour{position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;padding:0;border:0;border-radius:0!important;background:transparent;box-shadow:none;overflow:hidden;animation:none}
+#tour::backdrop{background:transparent}
+#tour .ring{position:fixed;border:3px solid #b0925d;border-radius:12px;box-shadow:0 0 0 200vmax rgba(10,20,15,.6);pointer-events:none}
+#tour .bubble{position:fixed;width:min(360px,calc(100% - 24px));max-height:calc(100% - 24px);overflow:auto;background:var(--surface);color:var(--text);border-radius:14px;padding:18px;box-shadow:0 12px 40px rgba(0,0,0,.35)}
+#tour h2{margin:0 0 6px;font-size:1.15rem}
+#tour p{margin:0;font-size:.92rem;line-height:1.5}
+#tour .tnav{display:flex;align-items:center;gap:8px;margin-top:14px}
+#tour .tnav small{margin-right:auto;color:var(--muted)}
+#tour .tnav button{width:auto;margin:0}
+"""
+TOUR_JS = r"""
+(function(){const $=id=>document.getElementById(id);
+const TOUR=[
+ ['header','Start with your details','There are three things to do: fill in your details, add gifts, then share your link. Here, add your title, wedding date and a message to guests, and check your delivery address.'],
+ ['#add','Add one gift by its link','Open a product page in any shop, copy its address, paste it here and press Add item. If the price is missing, press Edit on the gift and type it in.'],
+ ['#open-bulk','Add many at once','Press Add many, then paste several product links, one per line, or a whole copied shop page. It also has a bookmark for browsers that cannot use the extension.'],
+ ['.shopbar .shops','Browse a shop','Press a shop to open it, find a product, then copy its link back here. For a shop that is not listed, use the “Another shop” box underneath.'],
+ ['#ext-open','Add from the shop page','On a computer, install the browser extension for Chrome or Edge. It puts an Add to registry button on shop pages, so there is nothing to copy.'],
+ ['.drophint','Drag or copy and paste','On a computer, drag a product from a shop window and drop it on this page. You can also copy part of a shop page and press Ctrl+V here.'],
+ ['.share','Share your link','When your gifts are in, press Preview to see what guests see. Then send them this link.'],
+ ['.vcard','Earn 5% in vouchers','Gifts from Superbalist, Incredible Connection and Dial a Bed have a 5% icon. When a guest buys one through __BRAND__, you earn a voucher from that shop worth 5%, on up to R15 000 of gifts per shop (R750 each). Buying at the shop directly or marking it as gifted yourself does not count. Track your vouchers here.']
+];
+const box=document.createElement('dialog');box.id='tour';box.setAttribute('aria-labelledby','tour-h');
+box.innerHTML='<div class="ring"></div><div class="bubble"><h2 id="tour-h"></h2><p aria-live="polite"></p><div class="tnav"><small></small><button type="button" class="ghost" data-a="skip">Skip</button><button type="button" class="ghost" data-a="back">Back</button><button type="button" class="primary" data-a="next">Next</button></div></div>';
+document.body.appendChild(box);
+const q=s=>box.querySelector(s),ring=q('.ring'),bub=q('.bubble'),next=q('[data-a=next]');
+let n=0;
+const target=()=>document.querySelector(TOUR[n][0]);
+function place(){
+  if(!box.open)return;
+  const r=target().getBoundingClientRect(),vh=box.clientHeight,vw=box.clientWidth,h=bub.offsetHeight,w=bub.offsetWidth;
+  ring.style.cssText=`left:${r.left-6}px;top:${r.top-6}px;width:${r.width+12}px;height:${r.height+12}px`;
+  let top=r.bottom+16;
+  if(top+h>vh-12)top=r.top-h-16>=12?r.top-h-16:vh-h-12;
+  top=Math.max(12,top);
+  bub.style.top=top+'px';
+  if(top>r.top&&top<r.bottom+16)ring.style.height=Math.max(40,top-r.top-4)+'px';  /* tall target: stop the ring above the bubble */
+  bub.style.left=Math.max(12,Math.min(vw-w-12,r.left+r.width/2-w/2))+'px';
+}
+function show(){
+  q('h2').textContent=TOUR[n][1];q('p').textContent=TOUR[n][2];
+  q('.tnav small').textContent=(n+1)+' of '+TOUR.length;
+  q('[data-a=back]').hidden=n===0;next.textContent=n===TOUR.length-1?'Finish':'Next';
+  const r=target().getBoundingClientRect(),room=innerHeight-r.height-bub.offsetHeight-16;
+  const bar=document.querySelector('.top'),pinned=/sticky|fixed/.test(getComputedStyle(bar).position);
+  const min=pinned&&!bar.contains(target())?bar.offsetHeight+12:12;  /* keep clear of the pinned top bar */
+  window.scrollBy({top:r.top-Math.max(min,room/2),behavior:'instant'});
+  place();next.focus({preventScroll:true});
+}
+function start(){n=0;$('tab-items').click();box.showModal();show()}
+box.addEventListener('click',e=>{
+  const a=e.target.dataset.a;
+  if(a==='skip')box.close();
+  else if(a==='back'){n--;show()}
+  else if(a==='next'){if(n===TOUR.length-1)box.close();else{n++;show()}}
+});
+box.addEventListener('close',()=>{window.scrollTo({top:0,behavior:'instant'});if(state.tour){state.tour=false;api('/api/settings',{tour_done:true})}});
+addEventListener('resize',place);addEventListener('scroll',place,{passive:true});
+const again=document.createElement('button');again.type='button';again.className='ghost';again.textContent='How it works';
+again.onclick=start;document.querySelector('.meta-row').appendChild(again);
+let started=false;
+new MutationObserver(()=>{
+  if(started||!state.tour)return;started=true;
+  if($('dlv').open)$('dlv').addEventListener('close',start,{once:true});else start();
+}).observe($('s-items'),{childList:true});
 })();
 """
 
@@ -3955,7 +4158,8 @@ def _extend(page, html_part, js):
 
 GUEST_PAGE = GUEST_PAGE.replace("</style></head>", FLOW_CSS + "</style></head>", 1)
 AUTH_PAGE = _extend(AUTH_PAGE, VOUCHER_HTML, AUTH_FLOW_JS)
-ADMIN_PAGE = _extend(ADMIN_PAGE, DASH_HTML, DASH_JS)
+ADMIN_PAGE = _extend(ADMIN_PAGE, DASH_HTML, DASH_JS + TOUR_JS)
+ADMIN_PAGE = ADMIN_PAGE.replace("</style></head>", TOUR_CSS + "</style></head>", 1)
 
 # ---------------------------------------------------------------------------
 # Server
@@ -4972,6 +5176,7 @@ def main():
         return
     try:
         init_storage()
+        sync_purchase_log()
     except Exception as e:
         print(f"Could not connect to the database: {type(e).__name__}: {e}")
         print("Check DATABASE_URL. Nothing has been started.")
