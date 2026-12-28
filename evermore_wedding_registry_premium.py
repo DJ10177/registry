@@ -1994,15 +1994,15 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:.9r
 <span class="shop-head">Another shop? Paste its link</span>
 <input class="field" id="shop-url" placeholder="Any shop website, e.g. www.myfavouriteshop.co.za" aria-label="Shop website">
 <button class="ghost" id="shop-open" type="button">Open</button>
+<button class="ghost" id="ext-open" type="button">Get the browser extension</button>
 </div>
-<div class="extension-guide"><div class="guide-copy"><div class="guide-icon" aria-hidden="true">＋</div><div><h3>The easiest way to add gifts</h3><p>Install the Evermore browser extension once. Then, while browsing any shop, click “Add to registry” to save a gift here automatically — no copying and pasting links.</p></div></div><button class="primary" id="ext-open" type="button">Set up browser extension</button></div>
 <form id="add">
 <input class="field" id="url" type="url" inputmode="url" placeholder="Paste a product link" required>
 <button class="primary" id="go" type="submit">Add item</button>
 <button class="ghost" id="open-bulk" type="button">Add many</button>
 </form>
 <div id="status" role="status"></div>
-<div class="drophint"><b>Prefer another way?</b> You can also drag a product from a shop window and drop it anywhere on this page, or copy a shop page (<b>Ctrl+A</b>, then <b>Ctrl+C</b>) and paste it here with <b>Ctrl+V</b>.</div>
+<div class="drophint"><b>Add products without pasting links.</b><br>Easiest: install the browser extension (button above) for an Add button on every shop page. Or drag a product from your shop window and drop it anywhere on this page, or copy part of the shop page (<b>Ctrl+A</b>, then <b>Ctrl+C</b>) and press <b>Ctrl+V</b> here.</div>
 <div class="grid" id="grid"></div>
 <div class="empty" id="empty" hidden>Your registry is empty. Paste a product link above to add the first item.</div>
 </section>
@@ -3949,67 +3949,6 @@ body:has(#panel-items) .dlg{padding:28px}
 @media(prefers-reduced-motion:reduce){
   *,*::before,*::after{scroll-behavior:auto!important;transition:none!important;animation:none!important}
 }
-
-/* Refined landing page: editorial hero, warmer depth and clearer hierarchy. */
-body:has(.hero .mock) .nav{background:rgba(255,254,250,.92);backdrop-filter:blur(16px);border-bottom:1px solid rgba(32,51,44,.07)}
-body:has(.hero .mock) .hero{position:relative;overflow:hidden;background:linear-gradient(118deg,#f4f3ec 0%,#f9f8f3 52%,#e9eee7 100%);padding:104px 0 112px}
-body:has(.hero .mock) .hero:before{content:"";position:absolute;width:520px;height:520px;border:1px solid rgba(176,146,93,.20);border-radius:50%;right:-150px;top:-230px;box-shadow:0 0 0 46px rgba(176,146,93,.035),0 0 0 92px rgba(176,146,93,.025);pointer-events:none}
-body:has(.hero .mock) .hero .wrap{position:relative;z-index:1;align-items:center;gap:clamp(42px,7vw,100px)}
-body:has(.hero .mock) .kicker{display:inline-flex;align-items:center;gap:10px;padding:8px 13px;border:1px solid #d9d8ca;border-radius:999px;background:rgba(255,254,250,.65);font-size:.72rem;letter-spacing:.16em;text-transform:uppercase;color:#68766c;font-weight:700}
-body:has(.hero .mock) .kicker:before{content:"";width:7px;height:7px;border-radius:50%;background:var(--brass)}
-body:has(.hero .mock) .hero h1{max-width:650px;font-size:clamp(3.4rem,6.3vw,5.7rem);line-height:.99;letter-spacing:-.065em;color:#20372e;margin:22px 0}
-body:has(.hero .mock) .hero h1 em{color:#a18350;font-weight:400}
-body:has(.hero .mock) .hero p.lead{max-width:560px;font-size:1.13rem;line-height:1.75;color:#64736a}
-body:has(.hero .mock) .cta-row{margin-top:30px;gap:12px}
-body:has(.hero .mock) .cta-row .btn{padding:15px 23px;border-radius:9px;box-shadow:0 8px 22px rgba(41,79,66,.14)}
-body:has(.hero .mock) .trust{margin-top:27px;gap:18px;color:#68766c;font-size:.78rem}
-body:has(.hero .mock) .mock{filter:drop-shadow(0 28px 34px rgba(32,51,44,.14));transform:rotate(1.5deg)}
-body:has(.hero .mock) .mock-card{border:1px solid rgba(32,51,44,.10);border-radius:20px;box-shadow:var(--shadow-lg)}
-body:has(.hero .mock) .mock-pill{border-radius:999px;box-shadow:var(--shadow)}
-body:has(.hero .mock) section.block{padding:88px 0}
-body:has(.hero .mock) .sec-head h2{font-size:clamp(2rem,3.5vw,2.8rem);letter-spacing:-.045em}
-body:has(.hero .mock) .step,body:has(.hero .mock) .feat{border:1px solid var(--line);border-radius:16px;background:var(--surface);box-shadow:var(--shadow);padding:28px}
-body:has(.hero .mock) .step .n{color:var(--brass);font-size:.78rem;letter-spacing:.14em}
-body:has(.hero .mock) .finder{border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow);padding:24px;background:var(--surface)}
-body:has(.hero .mock) .band .box{border-radius:22px;box-shadow:var(--shadow-lg);background:linear-gradient(130deg,#294f42,#203c32)}
-body:has(.hero .mock) .site{border-top:1px solid var(--line)}
-/* Dashboard: make the next action obvious and group gift-add methods. */
-body:has(#panel-items){background:linear-gradient(180deg,#f1f2ec 0,#f8f7f2 360px)}
-body:has(#panel-items) .top{max-width:1120px;margin:0 auto 34px;padding:14px 20px;border:1px solid rgba(32,51,44,.08);border-radius:14px;background:rgba(255,254,250,.86);box-shadow:var(--shadow)}
-body:has(#panel-items) header{max-width:820px;margin-bottom:26px}
-body:has(#panel-items) header:before{content:"YOUR WEDDING, YOUR WAY";display:block;margin:0 0 14px;color:var(--brass);font-size:.7rem;font-weight:700;letter-spacing:.18em}
-body:has(#panel-items) #title{font-size:clamp(2.4rem,4vw,3.4rem);font-weight:400}
-body:has(#panel-items) .stats{max-width:820px}
-body:has(#panel-items) .stat{border-radius:14px;box-shadow:var(--shadow);padding:20px}
-body:has(#panel-items) .tabs{max-width:100%;border-bottom:1px solid #dfe2d8}
-body:has(#panel-items) #panel-items{display:block}
-body:has(#panel-items) .shopbar{display:flex;align-items:center;gap:10px;padding:20px 22px;border-radius:16px;box-shadow:var(--shadow);margin-bottom:14px}
-body:has(#panel-items) .shop-head{font-size:.77rem;letter-spacing:.08em;text-transform:uppercase;color:#6c7a70}
-body:has(#panel-items) .shops{grid-template-columns:repeat(auto-fit,minmax(110px,1fr));margin:4px 0 10px}
-body:has(#panel-items) .shop{border-radius:11px;transition:transform .18s,border-color .18s,box-shadow .18s}
-body:has(#panel-items) .shop:hover{transform:translateY(-2px);box-shadow:var(--shadow)}
-body:has(#panel-items) #add{max-width:100%;display:flex;align-items:center;padding:20px 22px;border-radius:16px;box-shadow:var(--shadow);margin:0}
-body:has(#panel-items) #add:before{content:"ADD A GIFT";display:block;flex-basis:100%;font-size:.77rem;letter-spacing:.1em;font-weight:700;color:#6c7a70}
-body:has(#panel-items) #add .field{flex:1;min-width:180px;border-radius:10px;min-height:48px}
-body:has(#panel-items) #add .primary{min-height:48px;border-radius:10px;padding:0 22px}
-body:has(#panel-items) #open-bulk{min-height:48px;border-radius:10px}
-body:has(#panel-items) .extension-guide{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:18px;margin:14px 0;padding:20px 22px;border:1px solid #d9dfd4;border-radius:16px;background:linear-gradient(115deg,#edf1e9,#fffefa);box-shadow:var(--shadow)}
-body:has(#panel-items) .extension-guide .guide-copy{display:flex;align-items:flex-start;gap:14px}
-body:has(#panel-items) .extension-guide .guide-icon{display:grid;place-items:center;flex:0 0 42px;height:42px;border-radius:12px;background:#dce7dc;color:#294f42;font-size:1.2rem}
-body:has(#panel-items) .extension-guide h3{margin:0 0 5px;color:var(--text);font-size:1rem}
-body:has(#panel-items) .extension-guide p{margin:0;color:var(--muted);font-size:.88rem;line-height:1.55}
-body:has(#panel-items) #ext-open{white-space:nowrap;min-height:44px;border-radius:10px;padding:0 18px;background:var(--accent);color:white;border:1px solid var(--accent)}
-body:has(#panel-items) .drophint{border:1px dashed #c6d2c5;border-radius:14px;background:rgba(255,254,250,.72);font-size:.86rem;line-height:1.6}
-body:has(#panel-items) .grid{margin-top:22px}
-@media(max-width:640px){
- body:has(.hero .mock) .hero{padding:58px 0 68px}
- body:has(.hero .mock) .hero h1{font-size:clamp(3rem,13vw,4.1rem)}
- body:has(.hero .mock) .hero .wrap{gap:34px}
- body:has(#panel-items) .extension-guide{grid-template-columns:1fr}
- body:has(#panel-items) #ext-open{width:100%}
- body:has(#panel-items) #add{flex-wrap:wrap}
- body:has(#panel-items) #add .field{flex-basis:100%}
-}
 """
 for _page_name in ("ADMIN_PAGE", "GUEST_PAGE", "LANDING_PAGE", "AUTH_PAGE", "NOTFOUND_PAGE"):
     globals()[_page_name] = globals()[_page_name].replace(
@@ -4221,6 +4160,119 @@ GUEST_PAGE = GUEST_PAGE.replace("</style></head>", FLOW_CSS + "</style></head>",
 AUTH_PAGE = _extend(AUTH_PAGE, VOUCHER_HTML, AUTH_FLOW_JS)
 ADMIN_PAGE = _extend(ADMIN_PAGE, DASH_HTML, DASH_JS + TOUR_JS)
 ADMIN_PAGE = ADMIN_PAGE.replace("</style></head>", TOUR_CSS + "</style></head>", 1)
+
+# ---------------------------------------------------------------------------
+# Experience upgrade: landing page and dashboard layout.
+# Presentation only. Existing elements are restyled or moved, never replaced,
+# so their IDs and event handlers keep working.
+# ---------------------------------------------------------------------------
+LANDING_UP_CSS = r"""
+body.lx .hero{margin:14px 14px 0;padding:76px 0 84px;border-radius:28px;color:#fbf7ec;overflow:hidden;
+ background:radial-gradient(ellipse at 82% 20%,#2f6a55 0,transparent 55%),radial-gradient(ellipse at 0 110%,#5a3f45 0,transparent 50%),#102d24}
+body.lx .hero::before,body.lx .hero::after{display:none}
+body.lx .hero h1{color:#fbf7ec;font-size:clamp(2.6rem,6vw,4.9rem);text-wrap:balance}
+body.lx .hero h1 em{color:inherit;font-style:normal}
+body.lx .hero p.lead{color:#cfded6}
+body.lx .hero .kicker{display:none}
+body.lx .hero .btn{background:#eccb8b;color:#102d24;border:1px solid #eccb8b;border-radius:999px;padding:16px 28px;transition:transform .2s,box-shadow .2s}
+body.lx .hero .btn:hover{transform:translateY(-2px);box-shadow:0 12px 30px -10px #eccb8b}
+body.lx .hero .btn.alt{background:transparent;color:#fbf7ec;border-color:#ffffff55}
+body.lx .hero .trust,body.lx .hero .trust span{color:#cfded6}
+body.lx .mock{color:#20332c}
+body.lx .mock-card{border-radius:24px;box-shadow:0 40px 80px -30px #000b}
+body.lx .mock-card.back{background:#f1c9bd;border:0}
+body.lx .mock-items div{border-radius:14px;transition:opacity .5s,transform .5s,border-color .5s}
+body.lx .mock-items .done{opacity:.7;transform:translateX(-10px);border-color:#b0925d}
+body.lx .mock-bar i{transition:width .8s}
+body.lx .mock-pill{background:#fffefa;color:#102d24;border-radius:999px}
+body.lx .step{background:#fffefa;border:1px solid #e5e5dc;border-radius:20px;padding:28px;border-top:4px solid #b0925d}
+body.lx .feat{border-radius:18px}
+body.lx .band .box{background:#102d24;color:#fbf7ec;border-radius:28px}
+body.lx .band h2,body.lx .band p{color:inherit}
+body.lx .band .btn{background:#eccb8b;color:#102d24;border-radius:999px}
+@media(max-width:640px){body.lx .hero{margin:8px 8px 0;padding:44px 0 52px}}
+@media(prefers-reduced-motion:reduce){body.lx *{transition:none!important}}
+"""
+LANDING_UP_JS = r"""
+(function(){
+ const rows=[...document.querySelectorAll('.mock-items div')],bar=document.querySelector('.mock-bar i'),
+  pill=document.querySelector('.mock-pill'),count=bar&&bar.parentNode.nextElementSibling;
+ if(rows.length<3||!count||matchMedia('(prefers-reduced-motion:reduce)').matches)return;
+ const who=['Naledi chose the casserole','Aunt Zanele chose the duvet set'];
+ const price=rows.map(r=>r.querySelector('span').textContent);let n=0;
+ setInterval(()=>{n=(n+1)%3;
+  rows.slice(0,2).forEach((r,i)=>{r.classList.toggle('done',i<n);r.querySelector('span').textContent=i<n?'Chosen':price[i]});
+  count.textContent=(3+n)+' of 8 gifts chosen';bar.style.width=(3+n)*12.5+'%';
+  pill.textContent=n?who[n-1]:'Sample registry';},2600);
+})();
+"""
+DASH_UP_CSS = r"""
+body.dx header{background:radial-gradient(ellipse at 85% 0,#2f6a55,transparent 60%),#102d24;color:#fbf7ec;border-radius:22px;padding:30px 24px 22px;margin:0 auto 22px;max-width:1000px}
+body.dx header #title,body.dx header #message{color:#fbf7ec;background:transparent;border:1px dashed #ffffff40;border-radius:12px}
+body.dx header #message::placeholder{color:#b9cdc3}
+body.dx header .meta-row,body.dx header .meta-row label{color:#d5e2dc}
+body.dx header input[type=date]{color-scheme:dark;background:#ffffff14;color:#fff;border-color:#ffffff40}
+body.dx header .ghost{background:#fbf7ec;color:#102d24}
+body.dx .onboard{max-width:1000px;margin:0 auto 22px;box-sizing:border-box;background:#fffefa;border:1px solid #e5e5dc;border-radius:18px;padding:20px}
+body.dx .onboard[hidden]{display:none}
+body.dx .onboard ul{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;list-style:none;padding:0;margin:14px 0 0;counter-reset:s}
+body.dx .onboard li{counter-increment:s;display:flex;gap:10px;align-items:center;padding:12px;border:1px solid #e5e5dc;border-radius:12px;cursor:pointer;text-decoration:none;margin:0}
+body.dx .onboard li::before{content:counter(s);flex:none;width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:#294f42;color:#fff;font-weight:700}
+body.dx .onboard li.ok{background:#edf0e9;opacity:.75}
+body.dx .onboard li.ok::before{content:"\2713";background:#b0925d}
+body.dx .onboard li:hover,body.dx .onboard li:focus-visible{border-color:#294f42}
+#panel-items #addhub{margin:0 0 30px}
+#addhub h2{margin:0 0 4px;font-size:1.6rem}
+#addhub>p{margin:0 0 14px;color:#5d6d65}
+#panel-items #addhub #add{margin:0;padding:14px;border:2px solid #294f42;border-radius:16px;box-shadow:0 18px 40px -26px #102d24}
+#panel-items #addhub #status{margin:8px 0}
+#addhub .ways{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:8px}
+#addhub .way{display:flex;flex-direction:column;gap:12px;background:#fffefa;border:1px solid #e5e5dc;border-radius:16px;padding:20px}
+#addhub .way h3{margin:0;font-size:1.05rem}
+#addhub .way p{margin:0;font-size:.88rem;line-height:1.6;color:#5d6d65}
+#addhub .way.star{background:#f8efdc;border-color:#d9bd83}
+#addhub #ext-open{margin-top:auto;background:#294f42;color:#fff;border:0;border-radius:999px;padding:12px 18px;font-weight:700}
+#panel-items #addhub .shopbar{display:flex;flex-wrap:wrap;gap:8px;margin:0;padding:0;border:0;background:none;justify-content:flex-start}
+#addhub .shop-head{width:100%;font-size:.8rem}
+#panel-items #addhub #shop-url{min-width:0;flex:1 1 130px}
+#panel-items #addhub .drophint{margin:0;padding:22px 14px;text-align:center;border:2px dashed #b8c4bb;border-radius:12px;flex:1}
+@media(max-width:820px){#addhub .ways,body.dx .onboard ul{grid-template-columns:1fr}}
+"""
+DASH_UP_JS = r"""
+(function(){
+ const $=id=>document.getElementById(id),q=s=>document.querySelector(s);
+ const make=(t,c,x)=>{const n=document.createElement(t);if(c)n.className=c;if(x)n.textContent=x;return n};
+ const hub=make('section');hub.id='addhub';
+ const ways=make('div','ways');
+ const way=(title,text,node,cls)=>{const w=make('div','way'+(cls?' '+cls:''));w.append(make('h3','',title),make('p','',text),node);ways.appendChild(w)};
+ hub.append(make('h2','','Add your gifts'),make('p','','Copy a product\u2019s web address from any shop, paste it below and press Add item.'),$('add'),$('status'));
+ way('One-click adding','Best if you have many gifts. Install the extension on a computer (Chrome or Edge), then press Add to registry on any shop page.',$('ext-open'),'star');
+ way('Find something to add','Open a shop, choose a product, then copy its link into the box above.',q('.shopbar'));
+ const drop=q('.drophint');drop.textContent='Drop a product here, or copy part of a shop page and press Ctrl+V.';
+ way('Drag or paste','On a computer, drag a product from another window onto this page.',drop);
+ hub.appendChild(ways);$('panel-items').prepend(hub);
+ $('empty').textContent='Your gifts will appear here. Paste a product link above to add the first one.';
+ q('main').appendChild(q('.vcard'));
+ const ob=q('.onboard'),go=[()=>{$('tab-items').click();$('url').focus()},()=>$('message').focus(),()=>$('copy').click()];
+ const tabbable=()=>ob.querySelectorAll('li').forEach(li=>{li.tabIndex=0;li.setAttribute('role','button')});
+ new MutationObserver(tabbable).observe(ob,{childList:true});tabbable();
+ const act=e=>{const li=e.target.closest('li');if(li){e.preventDefault();go[[...li.parentNode.children].indexOf(li)]()}};
+ ob.addEventListener('click',act);
+ ob.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' ')act(e)});
+})();
+"""
+
+
+def _upgrade(page, cls, css, js):
+    page = page.replace("<body>", '<body class="%s">' % cls, 1)
+    page = page.replace("</style></head>", css + "</style></head>", 1)
+    return page.replace("</body></html>", "<script>" + js + "</script></body></html>", 1)
+
+
+LANDING_PAGE = _upgrade(LANDING_PAGE, "lx", LANDING_UP_CSS, LANDING_UP_JS).replace(
+    "Gifts for the life you&rsquo;re <em>building</em> together.",
+    "Every gift you wish for, on one beautiful list.")
+ADMIN_PAGE = _upgrade(ADMIN_PAGE, "dx", DASH_UP_CSS, DASH_UP_JS)
 
 # ---------------------------------------------------------------------------
 # Server
