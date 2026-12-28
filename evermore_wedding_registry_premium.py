@@ -1945,7 +1945,7 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:.9r
 <textarea id="message" aria-label="Message to guests" rows="1" maxlength="400" placeholder="Add a short message for your guests"></textarea>
 <div class="meta-row"><label class="datef">Wedding date <input type="date" id="wdate"></label><label class="tog"><input type="checkbox" id="listed"> Guests can find us by searching</label></div>
 </header>
-<div class="bar">
+<div class="tabrow">
 <div class="tabs" role="tablist">
 <button class="tab" role="tab" id="tab-items" aria-selected="true">Gifts</button>
 <button class="tab" role="tab" id="tab-orders" aria-selected="false">Orders</button>
@@ -1954,22 +1954,30 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:.9r
 </div>
 <section id="panel-items">
 <div class="addbox">
-<h2>Add a gift</h2>
+<h2>Add gifts</h2>
+<p class="lede">There are two ways to add a gift. Use whichever suits you.</p>
+<div class="way">
+<h3>Add straight from a shop's website</h3>
+<p>No copying or pasting. Works in Chrome or Edge on a computer.</p>
+<ol class="steps">
+<li><b>Install our browser extension (once)</b><button class="primary" type="button" id="ext-open">Get the browser extension</button></li>
+<li><b>Visit a shop and open a product you love</b><div class="shops">__SHOPS__</div></li>
+<li><b>Press “Add this item to registry” on the shop's page</b><span>The button appears at the bottom right, and the gift is on your list when you come back to this page.</span></li>
+</ol>
+</div>
+<div class="way">
+<h3>Or paste a product link</h3>
+<p>Works on any device. Copy the product page's address and paste it here.</p>
 <form id="add">
 <input class="field" id="url" type="text" inputmode="url" autocomplete="off" placeholder="Paste a product link" aria-label="Product link" required>
 <button class="primary" id="go" type="submit">Add gift</button>
 </form>
 <div id="status" role="status"></div>
-<p class="shop-head">Shop with our voucher partners and earn 5% back</p>
-<div class="shops">__SHOPS__</div>
-<div class="addmore">
-<button type="button" id="open-bulk">Add several at once</button>
-<button type="button" id="ext-open">Get the browser extension</button>
-<span class="drophint">You can also drag a product onto this page.</span>
+<div class="addmore"><button type="button" id="open-bulk">Add several at once</button><span class="drophint">You can also drag a product onto this page.</span></div>
 </div>
 </div>
 <div class="grid" id="grid"></div>
-<div class="empty" id="empty" hidden>No gifts yet. Choose a shop above, copy a product link and paste it to add your first one.</div>
+<div class="empty" id="empty" hidden>No gifts yet. Add your first one using either option above.</div>
 </section>
 <section id="panel-orders" hidden>
 <div style="text-align:right;margin-bottom:12px"><a class="ghost" id="csv" href="/orders.csv" download style="text-decoration:none;display:inline-block">Download orders (CSV)</a></div>
@@ -2310,7 +2318,7 @@ async function addItem(url){
 function refreshExt(){
   const ok=extInstalled();
   $('bm-auto-box').hidden=!ok;
-  $('ext-open').textContent=ok?'Browser extension installed':'Get the browser extension';
+  $('ext-open').textContent=ok?'Extension installed \u2713':'Get the browser extension';
   $('ext-state').textContent=ok?'The extension is installed and working on this computer.':'The extension is not detected yet.';
   $('ext-state').style.color=ok?'var(--ok)':'var(--muted)';
 }
@@ -2327,6 +2335,7 @@ window.addEventListener('message',e=>{
   $('bm-state').textContent=r.error?'Could not add it: '+r.error+' Use the steps below instead.':(r.existed?'The bookmark is already in your bookmarks bar.':'Added to your bookmarks bar \u2713');
 });
 $('ext-close').onclick=()=>$('ext').close();
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&!bulk.running)load()});
 setTimeout(refreshExt,1200);setTimeout(refreshExt,3500);
 if(location.hash.startsWith('#add=')){
   let t='';try{t=decodeURIComponent(location.hash.slice(5))}catch(e){}
@@ -3137,7 +3146,7 @@ def shop_tiles():
             f'<a class="shop" data-shop="{name}" href="https://{host}" target="_blank" rel="noopener">'
             f'<span class="shop-logo" data-letter="{name[0]}" aria-hidden="true">'
             f'<img src="https://www.google.com/s2/favicons?domain={host}&amp;sz=128" alt="" onerror="this.remove()"></span>'
-            f'<span class="shop-text"><b>{name}</b><small>5% voucher</small><i class="meter"><i></i></i></span></a>')
+            f'<span class="shop-text"><b>{name}</b><small>Earns a 5% voucher</small></span></a>')
     return "".join(out)
 
 
@@ -3835,16 +3844,23 @@ DASH_JS = r"""
 (function(){const $=id=>document.getElementById(id);let form,asked=false;
 const btn=document.createElement('button');btn.type='button';btn.className='ghost';btn.textContent='Delivery address';
 document.querySelector('.meta-row').appendChild(btn);
+const card=document.createElement('section');card.className='vcard';card.setAttribute('aria-label','Your vouchers');
+card.innerHTML='<h3>Your vouchers</h3><p>5% back from each shop, on up to R15 000 of gifts (R750 per shop).</p><div class="vrows"></div>';
+document.querySelector('main').appendChild(card);
 const rand=n=>'R'+Math.round(n).toLocaleString('en-US').replace(/,/g,' ');
 function open(){form=mkDelivery($('dlv-box'),state.delivery);$('dlv-err').textContent='';$('dlv').showModal()}
 btn.onclick=open;
 $('dlv-form').onsubmit=async e=>{e.preventDefault();const d=await api('/api/settings',{delivery:form.get()});
   if(d.error){$('dlv-err').textContent=d.error;return}$('dlv').close();window.toast('Delivery address saved');load()};
 new MutationObserver(()=>{
+  const rows=card.querySelector('.vrows');rows.textContent='';
   for(const v of state.vouchers){
-    const t=document.querySelector('.shop[data-shop="'+v.shop+'"]');if(!t)continue;
-    t.querySelector('small').textContent=v.spent?v.earned+' earned on '+rand(v.spent):'5% voucher, up to R750';
-    t.querySelector('.meter i').style.width=Math.min(100,v.spent/150)+'%';
+    const d=document.createElement('div');
+    d.innerHTML='<span></span><b></b><div class="bar"><i></i></div><small></small>';
+    d.querySelector('span').textContent=v.shop;d.querySelector('b').textContent=v.earned;
+    d.querySelector('i').style.width=Math.min(100,v.spent/150)+'%';
+    d.querySelector('small').textContent=rand(v.spent)+' of R15 000 bought';
+    rows.appendChild(d);
   }
   if(!state.delivery&&!asked){asked=true;open()}
 }).observe($('s-items'),{childList:true});
@@ -3868,8 +3884,9 @@ TOUR_JS = r"""
 (function(){const $=id=>document.getElementById(id);
 const TOUR=[
  ['header','Your details','Add your title, wedding date and a message to guests.'],
- ['.addbox','Add your gifts here','Paste a product link and press Add gift. You can also add several at once or get the browser extension, which adds gifts straight from a shop page.'],
+ ['.addbox','Add your gifts here','Install the browser extension to add gifts straight from a shop’s website, or paste a product link.'],
  ['.shops','Earn 5% in vouchers','When a guest buys a gift from one of these shops through __BRAND__, you earn a 5% voucher from that shop, on up to R15 000 of gifts per shop.'],
+ ['.vcard','Track your vouchers','See what you have earned from each shop here.'],
  ['.share','Share your link','Preview what guests see, then share the link with them.']
 ];
 const box=document.createElement('dialog');box.id='tour';box.setAttribute('aria-labelledby','tour-h');
@@ -3955,37 +3972,44 @@ header{padding:36px 0 26px}
 .meta-row input[type=date]{border:1px solid var(--line);padding:4px 8px}
 .meta-row input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px}
 .meta-row .ghost{border:0;padding:4px 0;color:var(--accent);text-decoration:underline;text-underline-offset:4px}
-.bar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+.tabrow{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px}
 .tabs{display:inline-flex;gap:4px;padding:4px;border-radius:999px;background:var(--wash)}
 .tab{border:0;border-radius:999px;padding:7px 20px;background:transparent;font-weight:600;color:var(--muted)}
 .tab[aria-selected=true]{background:var(--surface);color:var(--text);box-shadow:var(--shadow)}
 .stats{display:flex;gap:20px;flex-wrap:wrap;font-size:.86rem;color:var(--muted)}
 .stats b{font-family:var(--serif);font-size:1.25rem;color:var(--text)}
-.addbox{background:linear-gradient(135deg,#2c5446,#1d3b31);color:#fffefa;border-radius:24px;padding:28px;margin-bottom:28px;box-shadow:var(--shadow-lg)}
-.addbox h2{margin:0 0 14px;font-size:1.6rem;font-weight:500}
-#add{display:flex;gap:6px;padding:6px;background:#fffefa;border-radius:14px}
-#add .field{flex:1;min-width:0;border:0;background:transparent;color:#20332c}
-#add:focus-within{box-shadow:0 0 0 3px #d9bd85}
-#add .field:focus{box-shadow:none}
-#add .primary{white-space:nowrap;border-radius:10px;padding:12px 24px}
-#status:not(:empty){margin-top:10px;padding:9px 14px;border-radius:10px;background:#fffefa;color:#20332c;font-size:.9rem}
-#status.error:not(:empty){color:#a8402f}
-.shop-head{margin:22px 0 10px;font-size:.9rem;color:#d5e2da}
+.addbox{background:#eaf0e9;border:1px solid #dbe4da;border-radius:24px;padding:26px;margin-bottom:28px}
+.addbox h2{margin:0;font-size:1.6rem;font-weight:500}
+.lede{margin:2px 0 16px;color:var(--muted);font-size:.92rem}
+.way{background:var(--surface);border-radius:16px;padding:20px;box-shadow:var(--shadow)}
+.way+.way{margin-top:12px}
+.way h3{margin:0;font-family:var(--serif);font-size:1.2rem;font-weight:600}
+.way>p{margin:2px 0 14px;color:var(--muted);font-size:.88rem}
+.steps{list-style:none;counter-reset:s;margin:0;padding:0;display:grid;gap:16px}
+.steps li{counter-increment:s;position:relative;padding-left:40px;font-size:.92rem;min-width:0}
+.steps li::before{content:counter(s);position:absolute;left:0;top:-2px;width:27px;height:27px;border-radius:50%;display:grid;place-items:center;background:#eaf0e9;color:var(--accent);font-weight:700;font-size:.82rem}
+.steps li>b{display:block;margin-bottom:6px}
+.steps li>span{color:var(--muted);font-size:.86rem}
+#ext-open{padding:9px 18px}
+#add{display:flex;gap:6px;padding:5px;background:#fff;border:1px solid #cfdacf;border-radius:12px}
+#add .field{flex:1;min-width:0;border:0;background:transparent;box-shadow:none}
+#add:focus-within{border-color:var(--accent);box-shadow:0 0 0 3px rgba(41,79,66,.12)}
+#add .primary{white-space:nowrap;border-radius:8px;padding:11px 22px}
+#status:not(:empty){margin-top:10px;font-size:.9rem}
 .shops{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
-.shop{display:flex;gap:12px;align-items:center;padding:14px;border-radius:14px;background:rgba(255,255,255,.09);border:1px solid rgba(255,255,255,.14);color:inherit;text-decoration:none;transition:background .15s,border-color .15s}
-.shop:hover{background:rgba(255,255,255,.16);border-color:#d9bd85}
-.shop-logo{flex:none;position:relative;width:40px;height:40px;border-radius:10px;overflow:hidden;display:grid;place-items:center;background:#fff;color:#294f42;font-weight:700}
+.shop{display:flex;gap:12px;align-items:center;padding:12px;border-radius:12px;border:1px solid var(--line);color:inherit;text-decoration:none;transition:border-color .15s,background .15s}
+.shop:hover{border-color:var(--accent);background:#f3f6f2}
+.shop-logo{flex:none;position:relative;width:38px;height:38px;border-radius:9px;overflow:hidden;display:grid;place-items:center;background:#eaf0e9;color:var(--accent);font-weight:700}
 .shop-logo::before{content:attr(data-letter)}
-.shop-logo img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;padding:5px;background:#fff}
-.shop-text{flex:1;min-width:0}
-.shop-text b{display:block;font-size:.92rem;line-height:1.3}
-.shop-text small{display:block;font-size:.78rem;color:#d5e2da}
-.meter{display:block;height:3px;margin-top:6px;border-radius:2px;background:rgba(255,255,255,.18);overflow:hidden}
-.meter i{display:block;width:0;height:100%;background:#d9bd85}
-.addmore{display:flex;align-items:center;flex-wrap:wrap;gap:8px 22px;margin-top:18px;font-size:.86rem}
-.addmore button{border:0;background:transparent;padding:4px 0;color:#fffefa;font-weight:600;text-decoration:underline;text-decoration-color:#d9bd85;text-underline-offset:5px}
-.drophint{margin-left:auto;color:#b9cbc1}
+.shop-logo img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;padding:4px;background:#fff}
+.shop-text{min-width:0}
+.shop-text b{display:block;font-size:.9rem;line-height:1.3}
+.shop-text small{display:block;font-size:.76rem;color:var(--muted)}
+.addmore{display:flex;align-items:center;flex-wrap:wrap;gap:8px 22px;margin-top:12px;font-size:.86rem}
+.addmore button{border:0;background:transparent;padding:4px 0;color:var(--accent);font-weight:600;text-decoration:underline;text-underline-offset:5px}
+.drophint{margin-left:auto;color:var(--muted)}
 @media(hover:none){.drophint{display:none}}
+.vcard{margin:44px 0 0}
 .tools{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:16px}
 .grid{grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:18px}
 .card .pic{aspect-ratio:1.15/1}
@@ -4006,7 +4030,8 @@ header{padding:36px 0 26px}
   .acct{border:0;padding:0}
   .acct #who{display:none}
   .share{order:3;width:100%}
-  .addbox{padding:20px 16px;border-radius:18px}
+  .addbox{padding:16px 12px;border-radius:18px}
+  .way{padding:16px 14px}
   #add{flex-direction:column}
   .shops{grid-template-columns:1fr}
   .drophint{margin-left:0}
