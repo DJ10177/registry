@@ -1922,38 +1922,6 @@ ADMIN_PAGE = r'''<!DOCTYPE html>
 <title>Registry admin</title>
 <style>
 /*BASE*/
-body{padding:24px 16px 64px}
-main{max-width:1000px;margin:0 auto}
-.top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:24px}
-.top b{font-size:.95rem}
-.share{display:flex;align-items:center;gap:8px;font-size:.85rem;color:var(--muted);min-width:0}
-.share input{min-width:0;width:260px;max-width:100%;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--surface);font-size:.85rem}
-header{text-align:center;margin-bottom:24px}
-#title{width:100%;text-align:center;font-family:Georgia,"Times New Roman",serif;font-size:2.1rem;font-weight:400;border:0;border-bottom:1px solid transparent;background:transparent;padding:6px}
-#message{width:100%;max-width:560px;text-align:center;resize:none;border:0;border-bottom:1px solid transparent;background:transparent;color:var(--muted);padding:6px}
-#title:hover,#title:focus,#message:hover,#message:focus{border-bottom-color:var(--line)}
-.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:24px}
-.stat{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:14px 16px}
-.stat b{display:block;font-size:1.4rem}
-.stat span{font-size:.85rem;color:var(--muted)}
-.tabs{display:flex;gap:4px;border-bottom:1px solid var(--line);margin-bottom:20px}
-.tab{padding:10px 16px;border:0;border-bottom:2px solid transparent;background:transparent;font-weight:600;color:var(--muted)}
-.tab[aria-selected=true]{color:var(--text);border-bottom-color:var(--accent)}
-#add{display:flex;gap:8px;max-width:620px;margin:0 auto}
-#status{max-width:620px;margin:10px auto 18px;min-height:1.4em;color:var(--muted);font-size:.95rem;text-align:center}
-.warn{font-size:.8rem;color:var(--error)}
-.order{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin-bottom:12px}
-.order .head{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;font-weight:600}
-.order .meta{font-size:.85rem;color:var(--muted);margin-top:2px}
-.order ul{margin:10px 0 0;padding-left:18px}
-.order .msg{margin-top:10px;padding:10px 12px;border-left:3px solid var(--accent);background:var(--bg);border-radius:0 8px 8px 0}
-.empty{text-align:center;color:var(--muted);padding:40px 0}
-.shopbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;max-width:760px;margin:0 auto 20px;font-size:.9rem;color:var(--muted)}
-.shopbar .field{flex:1;min-width:180px;width:auto;padding:8px 12px}
-.chip{padding:7px 12px;border:1px solid var(--line);border-radius:999px;background:var(--surface);color:var(--text);text-decoration:none;font-weight:600}
-.chip:hover{border-color:var(--accent)}
-.drophint{max-width:620px;margin:0 auto 18px;border:2px dashed var(--line);border-radius:14px;padding:14px 16px;text-align:center;color:var(--muted);font-size:.9rem}
-.drophint b{color:var(--text)}
 #overlay{position:fixed;inset:0;z-index:50;background:rgba(123,63,110,.28);display:flex;align-items:center;justify-content:center;pointer-events:none}
 #overlay[hidden]{display:none}
 #overlay div{background:var(--surface);border:2px dashed var(--accent);border-radius:18px;padding:28px 36px;font-size:1.3rem;font-weight:700;color:var(--accent)}
@@ -1965,7 +1933,6 @@ header{text-align:center;margin-bottom:24px}
 #bulk-list{max-height:260px;overflow:auto;margin:10px 0}
 details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:.9rem}
 .bm{display:inline-block;padding:8px 14px;border-radius:10px;background:var(--accent);color:var(--accent-text);text-decoration:none;font-weight:600;cursor:grab}
-@media (max-width:520px){.stats{grid-template-columns:1fr}}
 </style></head>
 <body><main>
 <div class="top">
@@ -1975,36 +1942,34 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:.9r
 </div>
 <header>
 <input id="title" aria-label="Registry title" maxlength="120">
-<textarea id="message" aria-label="Message to guests" rows="2" maxlength="400" placeholder="Add a short message for your guests"></textarea>
-<div class="meta-row"><label class="datef">Wedding date <input type="date" id="wdate"></label><label class="tog"><input type="checkbox" id="listed"> Let guests find me by searching</label></div>
+<textarea id="message" aria-label="Message to guests" rows="1" maxlength="400" placeholder="Add a short message for your guests"></textarea>
+<div class="meta-row"><label class="datef">Wedding date <input type="date" id="wdate"></label><label class="tog"><input type="checkbox" id="listed"> Guests can find us by searching</label></div>
 </header>
-<div class="stats">
-<div class="stat"><b id="s-items">0</b><span>Items on registry</span></div>
-<div class="stat"><b id="s-gifted">0</b><span>Gifted</span></div>
-<div class="stat"><b id="s-raised">0</b><span>Value of gifts bought</span></div>
-</div>
+<div class="bar">
 <div class="tabs" role="tablist">
-<button class="tab" role="tab" id="tab-items" aria-selected="true">Items</button>
+<button class="tab" role="tab" id="tab-items" aria-selected="true">Gifts</button>
 <button class="tab" role="tab" id="tab-orders" aria-selected="false">Orders</button>
 </div>
-<section id="panel-items">
-<div class="shopbar">
-<span class="shop-head">Browse a shop</span>
-<div class="shops">__SHOPS__</div>
-<span class="shop-head">Another shop? Paste its link</span>
-<input class="field" id="shop-url" placeholder="Any shop website, e.g. www.myfavouriteshop.co.za" aria-label="Shop website">
-<button class="ghost" id="shop-open" type="button">Open</button>
+<div class="stats"><span><b id="s-items">0</b> on registry</span><span><b id="s-gifted">0</b> gifted</span><span><b id="s-raised">0</b> bought</span></div>
 </div>
-<div class="extension-guide"><div class="guide-copy"><div class="guide-icon" aria-hidden="true">＋</div><div><h3>The easiest way to add gifts</h3><p>Install the Evermore browser extension once. Then, while browsing any shop, click “Add to registry” to save a gift here automatically — no copying and pasting links.</p></div></div><button class="primary" id="ext-open" type="button">Set up browser extension</button></div>
+<section id="panel-items">
+<div class="addbox">
+<h2>Add a gift</h2>
 <form id="add">
-<input class="field" id="url" type="url" inputmode="url" placeholder="Paste a product link" required>
-<button class="primary" id="go" type="submit">Add item</button>
-<button class="ghost" id="open-bulk" type="button">Add many</button>
+<input class="field" id="url" type="text" inputmode="url" autocomplete="off" placeholder="Paste a product link" aria-label="Product link" required>
+<button class="primary" id="go" type="submit">Add gift</button>
 </form>
 <div id="status" role="status"></div>
-<div class="drophint"><b>Prefer another way?</b> You can also drag a product from a shop window and drop it anywhere on this page, or copy a shop page (<b>Ctrl+A</b>, then <b>Ctrl+C</b>) and paste it here with <b>Ctrl+V</b>.</div>
+<p class="shop-head">Shop with our voucher partners and earn 5% back</p>
+<div class="shops">__SHOPS__</div>
+<div class="addmore">
+<button type="button" id="open-bulk">Add several at once</button>
+<button type="button" id="ext-open">Get the browser extension</button>
+<span class="drophint">You can also drag a product onto this page.</span>
+</div>
+</div>
 <div class="grid" id="grid"></div>
-<div class="empty" id="empty" hidden>Your registry is empty. Paste a product link above to add the first item.</div>
+<div class="empty" id="empty" hidden>No gifts yet. Choose a shop above, copy a product link and paste it to add your first one.</div>
 </section>
 <section id="panel-orders" hidden>
 <div style="text-align:right;margin-bottom:12px"><a class="ghost" id="csv" href="/orders.csv" download style="text-decoration:none;display:inline-block">Download orders (CSV)</a></div>
@@ -2030,7 +1995,7 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:.9r
 <dialog id="bulk" style="max-width:640px"><div class="dlg">
 <h2>Add many items</h2>
 <label for="bulk-text">Paste product links, one per line. You can also paste a whole copied shop page (Ctrl+V) and the product links are picked out for you.</label>
-<textarea class="field" id="bulk-text" rows="4" placeholder="https://www.takealot.com/..."></textarea>
+<textarea class="field" id="bulk-text" rows="4" placeholder="https://superbalist.com/..."></textarea>
 <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px;gap:8px;flex-wrap:wrap"><span id="bulk-count" style="color:var(--muted);font-size:.9rem"></span><span><button class="ghost" type="button" id="bulk-all">Select all</button> <button class="ghost" type="button" id="bulk-none">Select none</button></span></div>
 <div id="bulk-list"></div>
 <div id="bulk-msg" role="status" style="min-height:1.3em;font-size:.9rem;color:var(--muted)"></div>
@@ -2317,14 +2282,11 @@ $('bm-copy').onclick=async()=>{
 };
 
 /* ---------- shop bar and extension ---------- */
-function openShop(){
-  let v=$('shop-url').value.trim();if(!v)return;
-  if(!/^https?:\/\//i.test(v))v='https://'+v;
-  try{const u=new URL(v);if(!u.hostname.includes('.'))throw 0;window.open(u.href,'_blank','noopener')}
-  catch(e){setStatus('That does not look like a website address.',true)}
-}
-$('shop-open').onclick=openShop;
-$('shop-url').addEventListener('keydown',e=>{if(e.key==='Enter')openShop()});
+$('url').addEventListener('paste',e=>{
+  const t=(e.clipboardData&&e.clipboardData.getData('text/plain')||'').trim();
+  const l=/\s/.test(t)?parseLinks(t):[];
+  if(l.length>1){e.preventDefault();openBulk(l.join('\n'))}
+});
 const extInstalled=()=>document.documentElement.dataset.wrExtension==='1';
 function gatherViaExt(url){
   return new Promise(function(resolve){
@@ -2348,7 +2310,7 @@ async function addItem(url){
 function refreshExt(){
   const ok=extInstalled();
   $('bm-auto-box').hidden=!ok;
-  $('ext-open').textContent=ok?'Browser extension \u2713':'Get the browser extension';
+  $('ext-open').textContent=ok?'Browser extension installed':'Get the browser extension';
   $('ext-state').textContent=ok?'The extension is installed and working on this computer.':'The extension is not detected yet.';
   $('ext-state').style.color=ok?'var(--ok)':'var(--muted)';
 }
@@ -3060,59 +3022,7 @@ dialog{border:0}
 }
 """.replace("SPRIG_L", _sprig("%23a98a52"))
 
-ADMIN_CSS = r"""
-body{padding:0 16px 80px}
-main{max-width:1080px}
-.top{position:sticky;top:0;z-index:6;margin:0 -16px 28px;padding:12px 16px;background:color-mix(in srgb,var(--bg) 86%,transparent);backdrop-filter:blur(12px);border-bottom:1px solid var(--line)}
-.top b{font-family:var(--serif);font-size:1.15rem;font-weight:600;display:flex;align-items:center;gap:10px}
-.top b::before{content:"";width:9px;height:9px;transform:rotate(45deg);background:var(--brass)}
-.share input{border-radius:999px;padding:8px 14px}
-.share a{text-decoration:none}
-header{padding:10px 0 6px}
-#title{font-size:2.6rem;letter-spacing:-.01em}
-#message{font-family:var(--serif);font-size:1.05rem}
-#title:hover,#title:focus,#message:hover,#message:focus{border-bottom-color:var(--brass)}
-.stat{position:relative;border-radius:18px;box-shadow:var(--shadow);border-color:transparent;padding:18px 20px 18px 24px;overflow:hidden}
-.stat::before{content:"";position:absolute;left:0;top:16px;bottom:16px;width:3px;border-radius:0 3px 3px 0;background:var(--brass)}
-.stat b{font-family:var(--serif);font-size:2rem;font-weight:600;line-height:1.1}
-.tabs{border-bottom:0;background:var(--wash);padding:4px;border-radius:999px;display:inline-flex;margin-bottom:22px}
-.tab{border-radius:999px;border:0!important;padding:8px 20px}
-.tab[aria-selected=true]{background:var(--surface);box-shadow:var(--shadow);color:var(--text)}
-#add{max-width:680px;background:var(--surface);padding:6px;border-radius:999px;box-shadow:var(--shadow)}
-#add .field{border:0;background:transparent;box-shadow:none!important}
-#add .primary{padding:10px 20px}
-#add .ghost{border:0;color:var(--accent);font-weight:600}
-.drophint{border-radius:18px;background:transparent}
-.shopbar{max-width:100%;justify-content:center}
-.chip{box-shadow:var(--shadow);border-color:transparent}
-.tools{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:space-between;margin:6px 0 18px}
-.actions button{border-radius:999px}
-.warn{background:color-mix(in srgb,var(--error) 12%,transparent);padding:3px 9px;border-radius:999px;align-self:flex-start}
-.badge{display:inline-block;align-self:flex-start;padding:3px 10px;border-radius:999px;background:var(--wash)}
-.order{border-radius:18px;box-shadow:var(--shadow);border-color:transparent;padding:18px 20px}
-.order .head{font-family:var(--serif);font-size:1.1rem}
-.order .msg{font-family:var(--serif);font-style:italic;border-left-color:var(--brass)}
-#status:not(:empty){background:var(--surface);border-radius:999px;padding:8px 16px;width:fit-content;box-shadow:var(--shadow)}
-.empty{font-family:var(--serif);font-size:1.15rem}
-.brandlink{text-decoration:none;color:inherit}.brandlink b span{font-family:system-ui,sans-serif;font-weight:500;font-size:.8rem;color:var(--muted);margin-left:4px}
-.acct{display:flex;align-items:center;gap:10px;font-size:.85rem;color:var(--muted)}
-.meta-row{display:flex;gap:22px;justify-content:center;align-items:center;flex-wrap:wrap;margin-top:6px;font-size:.88rem;color:var(--muted)}
-.meta-row label{display:flex;align-items:center;gap:8px;margin:0}
-.meta-row input[type=date]{padding:6px 10px;border:1px solid var(--line);border-radius:999px;background:var(--surface)}
-.meta-row .tog input{accent-color:var(--accent);width:16px;height:16px}
-@media (max-width:760px){.top{gap:10px}.acct #who{display:none}}
-
-.onboard{background:var(--surface);border-radius:18px;box-shadow:var(--shadow);padding:18px 22px;margin-bottom:22px;display:grid;grid-template-columns:auto 1fr;gap:4px 22px;align-items:center}
-.onboard b{font-family:var(--serif);font-size:1.2rem;font-weight:600}
-.onboard span{color:var(--muted);font-size:.85rem;justify-self:end}
-.onboard ul{grid-column:1/-1;list-style:none;padding:0;margin:10px 0 0;display:flex;gap:10px;flex-wrap:wrap}
-.onboard li{padding:8px 16px;border:1px solid var(--line);border-radius:999px;font-size:.88rem;font-weight:600;color:var(--muted)}
-.onboard li::before{content:"\25CB";margin-right:8px}
-.onboard li.ok{background:var(--wash);color:var(--accent);border-color:transparent}
-.onboard li.ok::before{content:"\2713"}
-.card .name{font-size:.95rem}
-@media (max-width:760px){.acct{order:3}}
-"""
+ADMIN_CSS = ""
 
 COMMON_JS = r"""
 (function(){
@@ -3170,7 +3080,7 @@ $('copy').after(open);
 $('copy').addEventListener('click',()=>window.toast('Guest link copied'));
 const chips=window.__mkChips([['all','All'],['open','Available'],['gone','Gifted'],['price','Needs a price']],apply);
 const srch=window.__mkSearch('Search items',apply);
-const tools=document.createElement('div');tools.className='tools';
+const tools=document.createElement('div');tools.className='tools';tools.style.display='none';
 tools.append(chips.box,srch.wrap);grid.before(tools);
 let known=null;
 function apply(){
@@ -3198,32 +3108,13 @@ for(const id of ['title','message'])$(id).addEventListener('change',()=>window.t
 $('wdate').addEventListener('change',async()=>{await api('/api/settings',{date:$('wdate').value});window.toast('Wedding date saved')});
 $('listed').addEventListener('change',async()=>{await api('/api/settings',{listed:$('listed').checked});window.toast($('listed').checked?'Your registry can be found by search':'Your registry is hidden from search')});
 $('logout').addEventListener('click',async()=>{await api('/api/logout');location.href='/'});
-const ob=document.createElement('div');ob.className='onboard';ob.hidden=true;
-document.querySelector('.stats').before(ob);
-const wasShared=()=>{try{return localStorage.getItem('wr_shared')==='1'}catch(e){return false}};
-function markShared(){try{localStorage.setItem('wr_shared','1')}catch(e){}paintOb()}
-function paintOb(){
-  if(typeof state==='undefined'||!state.items)return;
-  const steps=[['Add your first gift',state.items.length>0],['Write a short welcome message',!!(state.message||'').trim()],['Share your link with guests',wasShared()]];
-  const left=steps.filter(s=>!s[1]).length;
-  ob.hidden=left===0;if(!left)return;
-  ob.textContent='';
-  const h=document.createElement('b');h.textContent='Get your registry ready';ob.appendChild(h);
-  const sub=document.createElement('span');sub.textContent=(3-left)+' of 3 done';ob.appendChild(sub);
-  const ul=document.createElement('ul');
-  for(const [t,ok] of steps){const li=document.createElement('li');li.textContent=t;if(ok)li.className='ok';ul.appendChild(li)}
-  ob.appendChild(ul);
-}
 const share=document.createElement('button');share.className='ghost';share.type='button';share.textContent='Share';
 $('copy').after(share);
 share.addEventListener('click',()=>{
   const url=$('glink').value;if(!url)return;
-  if(navigator.share){navigator.share({title:document.title,text:'Our wedding registry',url}).then(markShared).catch(()=>{})}
-  else{window.open('https://wa.me/?text='+encodeURIComponent('Our wedding registry: '+url),'_blank','noopener');markShared()}
+  if(navigator.share){navigator.share({title:document.title,text:'Our wedding registry',url}).catch(()=>{})}
+  else window.open('https://wa.me/?text='+encodeURIComponent('Our wedding registry: '+url),'_blank','noopener');
 });
-$('copy').addEventListener('click',markShared);
-$('message').addEventListener('input',()=>{if(typeof state!=='undefined'){state.message=$('message').value;paintOb()}});
-new MutationObserver(paintOb).observe($('s-items'),{childList:true});
 })();
 """
 
@@ -3235,42 +3126,18 @@ def _theme(page, css, js):
         "</script><script>" + COMMON_JS + js + "</script></body></html>", 1)
 
 
-# Shop buttons in the "Browse a shop" box: (name, website). Add, remove or reorder freely.
-SHOPS = [
-    ("Takealot", "www.takealot.com"),
-    ("Amazon", "www.amazon.co.za"),
-    ("@home", "www.home.co.za"),
-    ("Yuppiechef", "www.yuppiechef.com"),
-    ("Woolworths", "www.woolworths.co.za"),
-    ("Mr Price Home", "www.mrphome.com"),
-    ("Makro", "www.makro.co.za"),
-    ("Game", "www.game.co.za"),
-    ("Hirsch's", "www.hirschs.co.za"),
-    ("Sheet Street", "www.sheetstreet.com"),
-    ("Coricraft", "www.coricraft.co.za"),
-    ("Weylandts", "www.weylandts.co.za"),
-    ("Superbalist", "superbalist.com"),
-    ("Incredible Connection", "www.incredible.co.za"),
-    ("Dial a Bed", "www.dialabed.co.za"),
-    ("Builders", "www.builders.co.za"),
-    ("Leroy Merlin", "leroymerlin.co.za"),
-    ("Cape Union Mart", "www.capeunionmart.co.za"),
-]
+# The dashboard shows only the shops that earn the couple a voucher.
+SHOPS = VOUCHER_PARTNERS
 
 
 def shop_tiles():
     out = []
     for name, host in SHOPS:
-        label = name.replace("&", "&amp;").replace("<", "&lt;")
-        first = next(c for c in name if c.isalnum()).upper()
         out.append(
-            f'<a class="shop" href="https://{host}" target="_blank" rel="noopener">'
-            f'<span class="shop-logo" data-letter="{first}" aria-hidden="true">'
-            f'<img src="https://www.google.com/s2/favicons?domain={host}&amp;sz=128" alt="" '
-            f'onerror="this.remove()"></span>{label}'
-            + ('<span class="vbadge" title="Earns you a 5% voucher"><svg width="11" height="11" viewBox="0 0 24 24" '
-               'fill="currentColor" aria-hidden="true"><path d="M3 6h18v4a2 2 0 000 4v4H3v-4a2 2 0 000-4z"/></svg>5%</span>'
-               if host.replace("www.", "") in DIRECT_SHOPS else "") + '</a>')
+            f'<a class="shop" data-shop="{name}" href="https://{host}" target="_blank" rel="noopener">'
+            f'<span class="shop-logo" data-letter="{name[0]}" aria-hidden="true">'
+            f'<img src="https://www.google.com/s2/favicons?domain={host}&amp;sz=128" alt="" onerror="this.remove()"></span>'
+            f'<span class="shop-text"><b>{name}</b><small>5% voucher</small><i class="meter"><i></i></i></span></a>')
     return "".join(out)
 
 
@@ -3405,25 +3272,122 @@ _FAV = ('<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3
         '%3Crect x=%279%27 y=%279%27 width=%2714%27 height=%2714%27 transform=%27rotate(45 16 16)%27 fill=%27%23a98a52%27/%3E%3C/svg%3E">')
 
 LANDING_PAGE = r'''<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="wedding-registry" content="site"><meta name="description" content="A simple, beautiful wedding registry. Add gifts from any shop and share one link.">
-<title>__BRAND__ | Wedding registry</title>__FAV__<style>/*BASE*/</style></head>
-<body class="home-minimal">
-<header class="nav"><div class="wrap"><a class="brand" href="/"><i></i>__BRAND__</a><nav><a class="lnk" href="#find">Find a registry</a><a class="lnk" id="nav-login" href="/login">Log in</a><a class="btn sm" id="nav-create" href="/signup">Create registry</a></nav></div></header>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="wedding-registry" content="site">
+<meta name="description" content="Create a beautiful wedding gift registry from any shop, or find a couple's registry.">
+<title>__BRAND__ | Wedding gift registry</title>
+__FAV__
+<style>
+/*BASE*/
+</style></head>
+<body>
+<header class="nav"><div class="wrap">
+<a class="brand" href="/"><i></i>__BRAND__</a>
+<nav>
+<a class="lnk hide-s" href="#how">How it works</a>
+<a class="lnk hide-s" href="#find">Find a registry</a>
+<a class="lnk" id="nav-login" href="/login">Log in</a>
+<a class="btn sm" id="nav-create" href="/signup">Create a registry</a>
+</nav></div></header>
+
 <main>
-<section class="minimal-hero"><div class="wrap minimal-hero-inner"><p class="minimal-eyebrow">A WEDDING REGISTRY, MADE SIMPLE</p><h1>Give them something<br><em>they’ll truly love.</em></h1><p class="minimal-lead">Bring together gifts from all your favourite shops, then share one simple link with the people celebrating with you.</p><div class="minimal-actions"><a class="btn" id="hero-create" href="/signup">Create your registry <span aria-hidden="true">↗</span></a><a class="minimal-link" href="#find">Find a couple’s registry</a></div><div class="minimal-rule"></div><div class="minimal-points"><span>Any shop</span><span>One shareable link</span><span>Easy for guests</span></div></div></section>
-<section class="minimal-find" id="find"><div class="wrap minimal-find-inner"><div><p class="minimal-eyebrow">GUESTS &amp; FRIENDS</p><h2>Looking for a registry?</h2><p class="minimal-find-copy">Search for the couple by name.</p></div><div class="minimal-search"><label for="q">COUPLE’S NAME</label><div class="search"><svg viewBox="0 0 24 24" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg><input id="q" type="search" placeholder="Enter a name…" aria-label="Search for a registry" autocomplete="off"></div><div id="results" role="status"><div class="res-note">Type at least two letters to search.</div></div></div></div></section>
+<section class="hero"><div class="wrap">
+<div>
+<div class="kicker">Wedding gift registry</div>
+<h1>Gifts for the life you&rsquo;re <em>building</em> together.</h1>
+<p class="lead">Add gifts from any shop in seconds, share one beautiful link, and see exactly who gave what, with their kind words, in one place.</p>
+<div class="cta-row">
+<a class="btn" id="hero-create" href="/signup">Create your registry</a>
+<a class="btn alt" href="#find">Find a registry</a>
+</div>
+<div class="trust"><span>Free to set up</span><span>Works with any online shop</span><span>Guests need no account</span></div>
+</div>
+<div class="mock" aria-hidden="true">
+<div class="mock-card back"></div>
+<div class="mock-card">
+<div class="mock-head"><b>Thandi &amp; Sipho</b><small>12 June 2027</small></div>
+<div class="mock-bar"><i style="width:38%"></i></div><small>3 of 8 gifts chosen</small>
+<div class="mock-items">
+<div><i class="g1"></i><b>Cast-iron casserole</b><span>R 2 450</span></div>
+<div><i class="g2"></i><b>Linen duvet set</b><span>R 1 899</span></div>
+<div class="done"><i class="g3"></i><b>Espresso machine</b><span>Chosen</span></div>
+</div></div>
+<div class="mock-pill">Sample registry</div>
+</div>
+</div></section>
+
+<section class="block tint" id="how"><div class="wrap">
+<div class="sec-head"><h2>From first link to thank-you list, in three steps.</h2><p>No spreadsheets, no store lock-in, nothing for your guests to sign up for.</p></div>
+<div class="steps">
+<div class="step"><div class="n">01</div><h3>Add what you love</h3><p>Paste a product link, drag a product in, or use the browser extension. Pictures and prices are picked up for you.</p></div>
+<div class="step"><div class="n">02</div><h3>Share your link</h3><p>Send guests your link. They buy at the shop using your delivery address, or right here for Superbalist, Incredible Connection and Dial a Bed.</p></div>
+<div class="step"><div class="n">03</div><h3>See every gift</h3><p>Each gift is marked as chosen so nobody doubles up, and every order arrives with the guest&rsquo;s message.</p></div>
+</div></div></section>
+
+<section class="block" id="find"><div class="wrap find">
+<div class="sec-head" style="margin:0"><h2>Looking for a couple&rsquo;s registry?</h2><p>Search by the names on the invitation. If a couple has chosen to be listed, you&rsquo;ll find them here. Otherwise, ask them for their link.</p></div>
+<div class="finder">
+<div class="search"><svg viewBox="0 0 24 24" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg><input id="q" type="search" placeholder="Search names, e.g. Thandi" aria-label="Search for a registry" autocomplete="off"></div>
+<div id="results" role="status"><div class="res-note">Type at least two letters to search.</div></div>
+</div></div></section>
+
+<section class="block tint"><div class="wrap">
+<div class="sec-head"><h2>Everything a registry should be.</h2></div>
+<div class="feats">
+<div class="feat"><h3>Any shop, anywhere</h3><p>Not tied to one store. Add gifts from Takealot, Amazon or any shop with a product page.</p></div>
+<div class="feat"><h3>No duplicate gifts</h3><p>Once a gift is bought it is marked as chosen straight away, so nothing arrives twice.</p></div>
+<div class="feat"><h3>Messages included</h3><p>Guests leave a note with their gift, and you can download every order as a spreadsheet.</p></div>
+<div class="feat"><h3>Beautiful on phones</h3><p>Guests are mostly on their phones. The registry looks and feels right on any screen.</p></div>
+<div class="feat"><h3>Yours alone</h3><p>Your registry lives behind your own login. Only you can add, edit or see orders.</p></div>
+<div class="feat"><h3>Share it your way</h3><p>One clean link for the invitation, the group chat or a QR code at the venue.</p></div>
+</div></div></section>
+
+<section class="band"><div class="wrap"><div class="box">
+<h2>Start your registry today.</h2>
+<p>It takes about two minutes to set up. Add your first gift before the kettle boils.</p>
+<a class="btn" href="/signup">Create your registry</a>
+</div></div></section>
 </main>
-<footer class="site"><div class="wrap"><span>&copy; <span id="yr"></span> __BRAND__</span><span><a href="#find">Find a registry</a><a href="/login">Log in</a><a href="/signup">Create a registry</a></span></div></footer>
+
+<footer class="site"><div class="wrap">
+<span>&copy; <span id="yr"></span> __BRAND__</span>
+<span><a href="#find">Find a registry</a><a href="/login">Log in</a><a href="/signup">Create a registry</a></span>
+</div></footer>
+
 <script>
-const $=id=>document.getElementById(id);$('yr').textContent=new Date().getFullYear();
-fetch('/api/me').then(r=>r.json()).then(d=>{if(!d.email)return;$('nav-login').textContent='Dashboard';$('nav-login').href='/admin';$('nav-create').hidden=true;$('hero-create').textContent='Go to your dashboard';$('hero-create').href='/admin'}).catch(()=>{});
+const $=id=>document.getElementById(id);
+$('yr').textContent=new Date().getFullYear();
+fetch('/api/me').then(r=>r.json()).then(d=>{
+  if(!d.email)return;
+  $('nav-login').textContent='Dashboard';$('nav-login').href='/admin';
+  $('nav-create').hidden=true;
+  $('hero-create').textContent='Go to your dashboard';$('hero-create').href='/admin';
+}).catch(()=>{});
 function el(t,c,x){const n=document.createElement(t);if(c)n.className=c;if(x!==undefined)n.textContent=x;return n}
 function fmt(d){try{return new Date(d+'T00:00:00').toLocaleDateString(undefined,{day:'numeric',month:'long',year:'numeric'})}catch(e){return ''}}
-let timer,seq=0;function note(t){const b=$('results');b.textContent='';b.appendChild(el('div','res-note',t))}
-async function search(){const q=$('q').value.trim();if(q.replace(/\s/g,'').length<2){note('Type at least two letters to search.');return}const my=++seq;let d;try{d=await (await fetch('/api/find?q='+encodeURIComponent(q))).json()}catch(e){note('Search is unavailable right now.');return}if(my!==seq)return;if(d.error){note(d.error);return}if(!d.results.length){note('No registries found for “'+q+'”. Check the spelling, or ask the couple for their link.');return}const b=$('results');b.textContent='';for(const r of d.results){const a=el('a','res');a.href='/r/'+encodeURIComponent(r.slug);const t=el('div');t.appendChild(el('b','',r.names));t.appendChild(el('small','',[r.date?fmt(r.date):'',r.count+(r.count===1?' gift':' gifts')].filter(Boolean).join(' · ')));a.append(t,el('span','go','View registry →'));b.appendChild(a)}}
+let timer,seq=0;
+function note(t){const b=$('results');b.textContent='';b.appendChild(el('div','res-note',t))}
+async function search(){
+  const q=$('q').value.trim();
+  if(q.replace(/\s/g,'').length<2){note('Type at least two letters to search.');return}
+  const my=++seq;
+  let d;
+  try{d=await (await fetch('/api/find?q='+encodeURIComponent(q))).json()}catch(e){note('Search is unavailable right now.');return}
+  if(my!==seq)return;
+  if(d.error){note(d.error);return}
+  if(!d.results.length){note('No registries found for \u201c'+q+'\u201d. Check the spelling, or ask the couple for their link.');return}
+  const b=$('results');b.textContent='';
+  for(const r of d.results){
+    const a=el('a','res');a.href='/r/'+encodeURIComponent(r.slug);
+    const t=el('div');t.appendChild(el('b','',r.names));
+    t.appendChild(el('small','',[r.date?fmt(r.date):'',r.count+(r.count===1?' gift':' gifts')].filter(Boolean).join(' \u00b7 ')));
+    a.append(t,el('span','go','View registry \u2192'));b.appendChild(a);
+  }
+}
 $('q').addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(search,250)});
-</script></body></html>'''
+</script></body></html>
+'''
 
 AUTH_PAGE = r'''<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
@@ -3726,70 +3690,6 @@ footer.site a{font-size:.86rem}
 .notice{border-radius:7px}
 .done .tick{background:var(--accent);border-radius:50%}
 
-/* Couple dashboard */
-body:has(#panel-items){background:#f5f5ef}
-body:has(#panel-items) main{max-width:1120px}
-body:has(#panel-items) .top{margin-bottom:42px;padding:13px 22px}
-body:has(#panel-items) .top b{font-size:1.35rem;letter-spacing:-.03em}
-body:has(#panel-items) header{
-  text-align:left;max-width:760px;margin:0 auto 34px;padding:12px 0 0;
-}
-body:has(#panel-items) #title{
-  text-align:left;font-size:clamp(2.2rem,4vw,3.15rem);
-  letter-spacing:-.04em;border:0;padding:0 0 8px;
-}
-body:has(#panel-items) #message{
-  display:block;text-align:left;max-width:620px;font-size:1rem;
-  line-height:1.65;padding:8px 0;
-}
-body:has(#panel-items) .meta-row{
-  display:flex;gap:18px;flex-wrap:wrap;align-items:center;
-  color:var(--muted);font-size:.84rem;margin-top:18px;
-}
-body:has(#panel-items) .stats{
-  max-width:760px;margin:0 auto 34px;gap:14px;
-}
-body:has(#panel-items) .stat{
-  border-radius:9px;padding:19px 20px;background:var(--surface);
-}
-body:has(#panel-items) .stat b{font-family:Georgia,serif;font-size:1.8rem;font-weight:500}
-body:has(#panel-items) .stat span{font-size:.78rem;letter-spacing:.025em}
-body:has(#panel-items) .tabs{max-width:760px;margin:0 auto 22px}
-body:has(#panel-items) .tab{padding:12px 18px;font-size:.9rem}
-body:has(#panel-items) .tab[aria-selected=true]{border-bottom-color:var(--brass);color:var(--accent)}
-body:has(#panel-items) #panel-items,body:has(#panel-items) #panel-orders{max-width:1000px;margin:0 auto}
-body:has(#panel-items) .shopbar{
-  max-width:100%;padding:17px 18px;background:var(--surface);
-  border:1px solid var(--line);border-radius:9px;margin:0 0 14px;
-}
-body:has(#panel-items) #add{
-  max-width:100%;padding:16px;background:var(--surface);
-  border:1px solid var(--line);border-radius:9px;margin:0 0 10px;
-}
-body:has(#panel-items) #add .field{min-height:46px}
-body:has(#panel-items) #status{text-align:left;max-width:100%;margin:10px 0 16px}
-body:has(#panel-items) .drophint{
-  max-width:100%;border:1px dashed #c9d2c8;border-radius:9px;
-  padding:15px 18px;text-align:left;background:#f0f2ec;
-}
-body:has(#panel-items) .grid{grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:18px}
-body:has(#panel-items) .card{border-radius:9px;background:var(--surface)}
-body:has(#panel-items) .pic{aspect-ratio:1.15/1}
-body:has(#panel-items) .body{padding:15px 16px 17px}
-body:has(#panel-items) .actions{gap:7px}
-body:has(#panel-items) .actions button{border-radius:6px;padding:7px 10px}
-body:has(#panel-items) .order{border-radius:9px;padding:19px 20px}
-body:has(#panel-items) .onboard{
-  max-width:760px;margin:0 auto 24px;padding:18px 20px;
-  background:#edf0e9;border:1px solid #dfe5dc;border-radius:9px;
-}
-body:has(#panel-items) .onboard b{font-family:Georgia,serif;font-size:1.2rem}
-body:has(#panel-items) .onboard ul{display:flex;gap:12px 24px;flex-wrap:wrap}
-body:has(#panel-items) .share input{border-radius:6px}
-body:has(#panel-items) .chip{border-radius:6px}
-body:has(#panel-items) dialog{border-radius:12px}
-body:has(#panel-items) .dlg{padding:28px}
-
 /* Account pages */
 .auth{background:var(--surface)}
 .auth-side{
@@ -3839,245 +3739,15 @@ body:has(#panel-items) .dlg{padding:28px}
   .gb{padding:11px 12px 13px}
   .name{font-size:.86rem}
   .price{font-size:1.08rem}
-  body:has(#panel-items) .top{margin:0 -16px 28px;padding:10px 14px}
-  body:has(#panel-items) header{padding-top:4px}
-  body:has(#panel-items) .stats{grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
-  body:has(#panel-items) .stat{padding:12px 10px}
-  body:has(#panel-items) .stat b{font-size:1.3rem}
-  body:has(#panel-items) .stat span{font-size:.7rem}
-  body:has(#panel-items) #add{flex-wrap:wrap}
-  body:has(#panel-items) #add .field{flex-basis:100%}
-  body:has(#panel-items) .shopbar{align-items:stretch}
 }
 @media(prefers-reduced-motion:reduce){
   *,*::before,*::after{scroll-behavior:auto!important;transition:none!important;animation:none!important}
 }
-
-/* Refined landing page: editorial hero, warmer depth and clearer hierarchy. */
-body:has(.hero .mock) .nav{background:rgba(255,254,250,.92);backdrop-filter:blur(16px);border-bottom:1px solid rgba(32,51,44,.07)}
-body:has(.hero .mock) .hero{position:relative;overflow:hidden;background:linear-gradient(118deg,#f4f3ec 0%,#f9f8f3 52%,#e9eee7 100%);padding:104px 0 112px}
-body:has(.hero .mock) .hero:before{content:"";position:absolute;width:520px;height:520px;border:1px solid rgba(176,146,93,.20);border-radius:50%;right:-150px;top:-230px;box-shadow:0 0 0 46px rgba(176,146,93,.035),0 0 0 92px rgba(176,146,93,.025);pointer-events:none}
-body:has(.hero .mock) .hero .wrap{position:relative;z-index:1;align-items:center;gap:clamp(42px,7vw,100px)}
-body:has(.hero .mock) .kicker{display:inline-flex;align-items:center;gap:10px;padding:8px 13px;border:1px solid #d9d8ca;border-radius:999px;background:rgba(255,254,250,.65);font-size:.72rem;letter-spacing:.16em;text-transform:uppercase;color:#68766c;font-weight:700}
-body:has(.hero .mock) .kicker:before{content:"";width:7px;height:7px;border-radius:50%;background:var(--brass)}
-body:has(.hero .mock) .hero h1{max-width:650px;font-size:clamp(3.4rem,6.3vw,5.7rem);line-height:.99;letter-spacing:-.065em;color:#20372e;margin:22px 0}
-body:has(.hero .mock) .hero h1 em{color:#a18350;font-weight:400}
-body:has(.hero .mock) .hero p.lead{max-width:560px;font-size:1.13rem;line-height:1.75;color:#64736a}
-body:has(.hero .mock) .cta-row{margin-top:30px;gap:12px}
-body:has(.hero .mock) .cta-row .btn{padding:15px 23px;border-radius:9px;box-shadow:0 8px 22px rgba(41,79,66,.14)}
-body:has(.hero .mock) .trust{margin-top:27px;gap:18px;color:#68766c;font-size:.78rem}
-body:has(.hero .mock) .mock{filter:drop-shadow(0 28px 34px rgba(32,51,44,.14));transform:rotate(1.5deg)}
-body:has(.hero .mock) .mock-card{border:1px solid rgba(32,51,44,.10);border-radius:20px;box-shadow:var(--shadow-lg)}
-body:has(.hero .mock) .mock-pill{border-radius:999px;box-shadow:var(--shadow)}
-body:has(.hero .mock) section.block{padding:88px 0}
-body:has(.hero .mock) .sec-head h2{font-size:clamp(2rem,3.5vw,2.8rem);letter-spacing:-.045em}
-body:has(.hero .mock) .step,body:has(.hero .mock) .feat{border:1px solid var(--line);border-radius:16px;background:var(--surface);box-shadow:var(--shadow);padding:28px}
-body:has(.hero .mock) .step .n{color:var(--brass);font-size:.78rem;letter-spacing:.14em}
-body:has(.hero .mock) .finder{border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow);padding:24px;background:var(--surface)}
-body:has(.hero .mock) .band .box{border-radius:22px;box-shadow:var(--shadow-lg);background:linear-gradient(130deg,#294f42,#203c32)}
-body:has(.hero .mock) .site{border-top:1px solid var(--line)}
-/* Dashboard: make the next action obvious and group gift-add methods. */
-body:has(#panel-items){background:linear-gradient(180deg,#f1f2ec 0,#f8f7f2 360px)}
-body:has(#panel-items) .top{max-width:1120px;margin:0 auto 34px;padding:14px 20px;border:1px solid rgba(32,51,44,.08);border-radius:14px;background:rgba(255,254,250,.86);box-shadow:var(--shadow)}
-body:has(#panel-items) header{max-width:820px;margin-bottom:26px}
-body:has(#panel-items) header:before{content:"YOUR WEDDING, YOUR WAY";display:block;margin:0 0 14px;color:var(--brass);font-size:.7rem;font-weight:700;letter-spacing:.18em}
-body:has(#panel-items) #title{font-size:clamp(2.4rem,4vw,3.4rem);font-weight:400}
-body:has(#panel-items) .stats{max-width:820px}
-body:has(#panel-items) .stat{border-radius:14px;box-shadow:var(--shadow);padding:20px}
-body:has(#panel-items) .tabs{max-width:100%;border-bottom:1px solid #dfe2d8}
-body:has(#panel-items) #panel-items{display:block}
-body:has(#panel-items) .shopbar{display:flex;align-items:center;gap:10px;padding:20px 22px;border-radius:16px;box-shadow:var(--shadow);margin-bottom:14px}
-body:has(#panel-items) .shop-head{font-size:.77rem;letter-spacing:.08em;text-transform:uppercase;color:#6c7a70}
-body:has(#panel-items) .shops{grid-template-columns:repeat(auto-fit,minmax(110px,1fr));margin:4px 0 10px}
-body:has(#panel-items) .shop{border-radius:11px;transition:transform .18s,border-color .18s,box-shadow .18s}
-body:has(#panel-items) .shop:hover{transform:translateY(-2px);box-shadow:var(--shadow)}
-body:has(#panel-items) #add{max-width:100%;display:flex;align-items:center;padding:20px 22px;border-radius:16px;box-shadow:var(--shadow);margin:0}
-body:has(#panel-items) #add:before{content:"ADD A GIFT";display:block;flex-basis:100%;font-size:.77rem;letter-spacing:.1em;font-weight:700;color:#6c7a70}
-body:has(#panel-items) #add .field{flex:1;min-width:180px;border-radius:10px;min-height:48px}
-body:has(#panel-items) #add .primary{min-height:48px;border-radius:10px;padding:0 22px}
-body:has(#panel-items) #open-bulk{min-height:48px;border-radius:10px}
-body:has(#panel-items) .extension-guide{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:18px;margin:14px 0;padding:20px 22px;border:1px solid #d9dfd4;border-radius:16px;background:linear-gradient(115deg,#edf1e9,#fffefa);box-shadow:var(--shadow)}
-body:has(#panel-items) .extension-guide .guide-copy{display:flex;align-items:flex-start;gap:14px}
-body:has(#panel-items) .extension-guide .guide-icon{display:grid;place-items:center;flex:0 0 42px;height:42px;border-radius:12px;background:#dce7dc;color:#294f42;font-size:1.2rem}
-body:has(#panel-items) .extension-guide h3{margin:0 0 5px;color:var(--text);font-size:1rem}
-body:has(#panel-items) .extension-guide p{margin:0;color:var(--muted);font-size:.88rem;line-height:1.55}
-body:has(#panel-items) #ext-open{white-space:nowrap;min-height:44px;border-radius:10px;padding:0 18px;background:var(--accent);color:white;border:1px solid var(--accent)}
-body:has(#panel-items) .drophint{border:1px dashed #c6d2c5;border-radius:14px;background:rgba(255,254,250,.72);font-size:.86rem;line-height:1.6}
-body:has(#panel-items) .grid{margin-top:22px}
-@media(max-width:640px){
- body:has(.hero .mock) .hero{padding:58px 0 68px}
- body:has(.hero .mock) .hero h1{font-size:clamp(3rem,13vw,4.1rem)}
- body:has(.hero .mock) .hero .wrap{gap:34px}
- body:has(#panel-items) .extension-guide{grid-template-columns:1fr}
- body:has(#panel-items) #ext-open{width:100%}
- body:has(#panel-items) #add{flex-wrap:wrap}
- body:has(#panel-items) #add .field{flex-basis:100%}
-}
-
-/* LANDING PAGE: bold editorial direction, intentionally no sample registry */
-body.home-redesign{background:#f6f3ec;color:#1f302a}
-body.home-redesign .nav{background:#f6f3ec;border:0}
-body.home-redesign .nav .wrap{height:82px}
-body.home-redesign .brand{font-family:Georgia,serif;font-size:1.7rem}
-body.home-redesign .brand i{background:#c28c58}
-body.home-redesign .nav .btn{background:#234b3d;border-color:#234b3d}
-body.home-redesign .hero-new{position:relative;isolation:isolate;overflow:hidden;min-height:690px;padding:82px 0 76px;background:#e9eee7;color:#20382e}
-body.home-redesign .hero-new::before{content:"";position:absolute;z-index:-1;inset:0 0 0 48%;background:linear-gradient(135deg,#dce5d9,#c7d5c9 54%,#b6c9bd);clip-path:polygon(16% 0,100% 0,100% 100%,0 100%)}
-body.home-redesign .hero-new .wrap{position:relative;z-index:2;display:grid;grid-template-columns:1.15fr .85fr;align-items:center;gap:4vw}
-body.home-redesign .hero-copy{max-width:690px}
-body.home-redesign .hero-new .kicker,body.home-redesign .find-new .kicker{display:flex;align-items:center;gap:12px;color:#a56d42;font-size:.69rem;font-weight:750;letter-spacing:.2em}
-body.home-redesign .kicker span{width:27px;height:1px;background:#b47c4e;display:inline-block}
-body.home-redesign .hero-new h1{font-size:clamp(4.1rem,8vw,7.6rem);line-height:.88;letter-spacing:-.075em;max-width:760px;margin:25px 0 30px;color:#20382e}
-body.home-redesign .hero-new h1 em,body.home-redesign h2 em{font-weight:400;color:#a86f48}
-body.home-redesign .hero-new p.lead{font-size:1.08rem;line-height:1.8;max-width:34em;color:#52665a}
-body.home-redesign .hero-new .cta-row{align-items:center;margin-top:34px;gap:25px}
-body.home-redesign .hero-new .btn{padding:16px 24px;background:#234b3d;border-color:#234b3d;border-radius:3px}
-body.home-redesign .text-cta{font-size:.9rem;font-weight:700;color:#294b3e;text-decoration:none}
-body.home-redesign .text-cta span{padding-left:8px;color:#a86f48}
-body.home-redesign .hero-note{display:flex;align-items:center;gap:12px;margin-top:42px;color:#65766b;font-size:.78rem}
-body.home-redesign .note-mark{font-size:1.3rem;color:#b47c4e}
-body.home-redesign .hero-side{align-self:end;padding:0 0 52px 9%;position:relative;z-index:2}
-body.home-redesign .side-word{font-family:Georgia,serif;font-size:clamp(2.2rem,4vw,4.4rem);letter-spacing:.13em;color:#294c3e;writing-mode:vertical-rl;transform:rotate(180deg);position:absolute;right:0;top:-25px;opacity:.16}
-body.home-redesign .side-rule{width:52px;height:1px;background:#a56d42;margin:0 0 22px}
-body.home-redesign .hero-side p{font-family:Georgia,serif;font-size:clamp(1.8rem,3vw,3.2rem);line-height:1.18;color:#294b3e;margin:0}
-body.home-redesign .hero-side p i{color:#a86f48}
-body.home-redesign .side-bottom{display:flex;justify-content:space-between;gap:15px;margin-top:75px;padding-top:13px;border-top:1px solid #294b3e40;font-size:.58rem;letter-spacing:.15em;color:#536b5c}
-body.home-redesign .hero-bottomline{position:absolute;bottom:0;left:0;right:0;padding:17px max(calc((100vw - 1160px)/2),30px);display:flex;justify-content:space-between;border-top:1px solid #294b3e30;font-size:.58rem;letter-spacing:.16em;color:#64776a}
-body.home-redesign .hero-art{position:absolute;z-index:1;right:5%;top:5%;width:min(43vw,570px);height:550px;pointer-events:none}
-body.home-redesign .art-sun{position:absolute;width:330px;height:330px;border-radius:50%;right:7%;top:12%;background:#d8a477;box-shadow:0 0 0 26px #d8a47720,0 0 0 58px #d8a47714}
-body.home-redesign .art-orbit{position:absolute;border:1px solid #284c3d55;border-radius:50%;transform:rotate(-28deg)}
-body.home-redesign .orbit-one{width:470px;height:190px;right:-3%;top:25%}
-body.home-redesign .orbit-two{width:500px;height:270px;right:-7%;top:17%;transform:rotate(48deg)}
-body.home-redesign .art-ribbon{position:absolute;width:92px;height:360px;border:1px solid #fff9;border-radius:50%;transform:rotate(38deg);right:32%;top:9%}
-body.home-redesign .ribbon-b{transform:rotate(-38deg);right:32%;top:9%}
-body.home-redesign .art-stamp{position:absolute;right:20%;top:38%;width:108px;height:108px;border-radius:50%;background:#294b3e;color:#f6f3ec;display:grid;place-content:center;text-align:center;font-size:.65rem;line-height:1.2;letter-spacing:.2em;transform:rotate(12deg);box-shadow:0 12px 28px #294b3e30}
-body.home-redesign .art-caption{position:absolute;right:0;bottom:4%;font-family:Georgia,serif;font-style:italic;font-size:1.05rem;line-height:1.4;color:#486653;transform:rotate(-7deg)}
-body.home-redesign .art-spark{position:absolute;color:#a86f48;font-size:2rem}
-body.home-redesign .spark-one{top:10%;right:11%}body.home-redesign .spark-two{bottom:20%;left:12%;font-size:1.2rem}
-body.home-redesign .intro-strip{padding:90px 0;background:#f6f3ec}
-body.home-redesign .intro-grid{display:grid;grid-template-columns:.7fr 1.2fr 1fr;gap:45px;align-items:start}
-body.home-redesign .intro-label,body.home-redesign .section-top>span{font-size:.62rem;line-height:1.7;letter-spacing:.18em;font-weight:750;color:#a56d42}
-body.home-redesign .intro-grid h2{font-size:clamp(2.7rem,5vw,4.6rem);line-height:.98;letter-spacing:-.055em;margin:0;color:#254537}
-body.home-redesign .intro-grid>p{max-width:370px;color:#68776d;line-height:1.85;margin:8px 0 0}
-body.home-redesign .steps-section{padding:80px 0 105px;background:#e9eee7}
-body.home-redesign .section-top{display:flex;justify-content:space-between;align-items:center;gap:25px;margin-bottom:43px}
-body.home-redesign .section-top p{margin:0;color:#627368;font-family:Georgia,serif;font-style:italic;font-size:1.1rem}
-body.home-redesign .steps-new{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid #cbd6cc;border-bottom:1px solid #cbd6cc}
-body.home-redesign .step-new{position:relative;padding:30px 36px 38px 0;min-height:270px}
-body.home-redesign .step-new+.step-new{padding-left:35px;border-left:1px solid #cbd6cc}
-body.home-redesign .step-number{font-size:.65rem;letter-spacing:.15em;color:#a56d42}
-body.home-redesign .step-symbol{font-family:Georgia,serif;font-size:2.4rem;color:#a56d42;margin:25px 0 18px}
-body.home-redesign .step-new h3,body.home-redesign .feature-list h3{font-family:Georgia,serif;font-size:1.55rem;font-weight:400;color:#254537;margin:0 0 12px}
-body.home-redesign .step-new p,body.home-redesign .feature-list p{font-size:.9rem;line-height:1.8;color:#66766b;margin:0;max-width:340px}
-body.home-redesign .find-section{padding:100px 0;background:#294b3e;color:#f6f3ec}
-body.home-redesign .find-new{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:10%}
-body.home-redesign .find-new .kicker{color:#d9aa7f}
-body.home-redesign .find-copy h2{font-size:clamp(3.4rem,6vw,5.5rem);line-height:.9;letter-spacing:-.06em;margin:28px 0;color:#f6f3ec}
-body.home-redesign .find-copy h2 em{color:#d9aa7f}
-body.home-redesign .find-copy>p{max-width:390px;color:#d0d9d1;line-height:1.8}
-body.home-redesign .find-aside{margin-top:45px;padding-top:16px;border-top:1px solid #ffffff35;max-width:390px;color:#d9aa7f;font-family:Georgia,serif;font-style:italic}
-body.home-redesign .finder-new{background:#f8f6ef;border:0;border-radius:3px;padding:34px;box-shadow:0 25px 70px #172e2540}
-body.home-redesign .finder-new>label{display:block;font-size:.62rem;font-weight:750;letter-spacing:.17em;color:#a56d42;margin-bottom:16px}
-body.home-redesign .finder-new .search{border:0;border-bottom:1px solid #cbd2c9;border-radius:0;background:transparent;padding:12px 0}
-body.home-redesign .finder-new .search input{background:transparent;border:0;box-shadow:none;font-size:1.15rem}
-body.home-redesign .finder-new .search svg{stroke:#54705e}
-body.home-redesign .finder-new #results{margin-top:20px;min-height:55px;color:#254537}
-body.home-redesign .finder-foot{margin-top:24px;padding-top:17px;border-top:1px solid #e3e3da;font-size:.72rem;line-height:1.6;color:#899187}
-body.home-redesign .feature-section{padding:100px 0;background:#f6f3ec}
-body.home-redesign .feature-grid{display:grid;grid-template-columns:1fr 1fr;gap:12%;align-items:start}
-body.home-redesign .feature-lead{position:relative;padding-top:12px}
-body.home-redesign .feature-asterisk{font-size:2rem;color:#b47c4e;margin-bottom:20px}
-body.home-redesign .feature-lead h2{font-size:clamp(2.8rem,5vw,4.6rem);line-height:.95;letter-spacing:-.06em;color:#254537;margin:0 0 22px}
-body.home-redesign .feature-lead>p{color:#68776d;line-height:1.8;max-width:340px}
-body.home-redesign .feature-list article{display:grid;grid-template-columns:42px 1fr;gap:20px;padding:22px 0;border-top:1px solid #dedfd6}
-body.home-redesign .feature-list article>span{font-size:.62rem;letter-spacing:.15em;color:#a56d42;padding-top:6px}
-body.home-redesign .feature-list h3{font-size:1.3rem;margin-bottom:6px}
-body.home-redesign .feature-list p{font-size:.83rem}
-body.home-redesign .closing-section{position:relative;overflow:hidden;text-align:center;padding:105px 0 70px;background:#e7d7c7;color:#294b3e}
-body.home-redesign .closing-mark{position:absolute;left:7%;top:8%;font-size:15rem;line-height:1;color:#fff8ef45}
-body.home-redesign .closing-inner{position:relative;z-index:1}
-body.home-redesign .closing-section .kicker{color:#986541;font-size:.65rem;letter-spacing:.2em}
-body.home-redesign .closing-section h2{font-size:clamp(3.8rem,7vw,6.5rem);line-height:.9;letter-spacing:-.065em;margin:24px 0}
-body.home-redesign .closing-section h2 em{color:#a56d42}
-body.home-redesign .closing-section p{max-width:460px;margin:0 auto 30px;color:#5e7064;line-height:1.8}
-body.home-redesign .closing-btn{background:#294b3e;border-color:#294b3e;border-radius:3px}
-body.home-redesign .closing-foot{margin-top:65px;font-size:.57rem;letter-spacing:.17em;color:#7d725f}
-body.home-redesign .closing-foot span{padding:0 12px;color:#a56d42}
-body.home-redesign .site{background:#f6f3ec;border-top:1px solid #e1ded5;padding:22px 0}
-body.home-redesign .site a{color:#52665a}
-body.home-redesign .res{border-bottom:1px solid #e1e4dc;color:#294b3e}
-body.home-redesign .res:hover{background:#eef1e9}
-@media(max-width:760px){
-body.home-redesign .nav .wrap{height:68px}body.home-redesign .nav .hide-s{display:none}
-body.home-redesign .hero-new{min-height:0;padding:62px 0 72px}body.home-redesign .hero-new::before{inset:48% 0 0 0;clip-path:polygon(0 8%,100% 0,100% 100%,0 100%)}
-body.home-redesign .hero-new .wrap{grid-template-columns:1fr;gap:0}body.home-redesign .hero-new h1{font-size:clamp(3.7rem,16vw,5.5rem)}body.home-redesign .hero-new p.lead{font-size:.98rem;max-width:32em}
-body.home-redesign .hero-side{display:none}body.home-redesign .hero-art{width:100%;height:280px;top:auto;right:0;bottom:15px;opacity:.8}
-body.home-redesign .art-sun{width:190px;height:190px;right:20%;top:15%}body.home-redesign .orbit-one{width:300px;height:120px;right:0;top:25%}body.home-redesign .orbit-two{width:300px;height:170px;right:0;top:15%}
-body.home-redesign .art-ribbon{height:210px;right:40%;top:5%}body.home-redesign .ribbon-b{right:40%;top:5%}body.home-redesign .art-stamp{width:76px;height:76px;font-size:.48rem;right:33%;top:35%}
-body.home-redesign .art-caption{font-size:.78rem;right:5%;bottom:0}body.home-redesign .hero-note{margin-top:26px;max-width:290px}body.home-redesign .hero-bottomline{padding:12px 22px;font-size:.48rem}
-body.home-redesign .intro-strip,body.home-redesign .feature-section{padding:65px 0}body.home-redesign .intro-grid{grid-template-columns:1fr;gap:20px}body.home-redesign .intro-grid h2{font-size:3.2rem}
-body.home-redesign .steps-section{padding:60px 0}body.home-redesign .section-top{align-items:flex-start;flex-direction:column;gap:8px}body.home-redesign .steps-new{grid-template-columns:1fr}
-body.home-redesign .step-new{min-height:0;padding:24px 0}body.home-redesign .step-new+.step-new{padding-left:0;border-left:0;border-top:1px solid #cbd6cc}body.home-redesign .step-symbol{margin:14px 0}
-body.home-redesign .find-section{padding:65px 0}body.home-redesign .find-new{grid-template-columns:1fr;gap:35px}body.home-redesign .find-copy h2{font-size:4rem}body.home-redesign .finder-new{padding:24px}
-body.home-redesign .feature-grid{grid-template-columns:1fr;gap:35px}body.home-redesign .feature-lead h2{font-size:3.4rem}body.home-redesign .closing-section{padding:75px 0 45px}body.home-redesign .closing-section h2{font-size:4.3rem}body.home-redesign .closing-foot{line-height:2.2;margin-top:42px}
-}
-
-
-
-/* Minimal landing page: restrained typography, whitespace and one clear action. */
-body.home-minimal{background:#fbfaf7;color:#242b27}
-body.home-minimal .nav{background:#fbfaf7;border:0;box-shadow:none}
-body.home-minimal .nav .wrap{height:78px;border-bottom:1px solid #e9e7e0}
-body.home-minimal .brand{font-family:Georgia,serif;font-size:1.55rem;font-weight:500;letter-spacing:-.04em;color:#263b31}
-body.home-minimal .brand i{background:#8d9b87}
-body.home-minimal .nav nav{gap:25px}
-body.home-minimal .nav .lnk{font-size:.84rem;color:#59645d}
-body.home-minimal .nav .btn{background:#294b3e;border-color:#294b3e;border-radius:4px;padding:10px 16px;font-size:.8rem}
-body.home-minimal .minimal-hero{background:#fbfaf7;padding:112px 0 88px;text-align:center}
-body.home-minimal .minimal-hero-inner{max-width:850px}
-body.home-minimal .minimal-eyebrow{font-size:.64rem;letter-spacing:.19em;font-weight:700;color:#8a9589;margin:0 0 27px}
-body.home-minimal .minimal-hero h1{font-family:Georgia,serif;font-size:clamp(3.4rem,7.2vw,6.2rem);line-height:1.02;letter-spacing:-.065em;font-weight:400;color:#263b31;margin:0}
-body.home-minimal .minimal-hero h1 em{font-weight:400;color:#9a795c}
-body.home-minimal .minimal-lead{max-width:550px;margin:25px auto 0;color:#68716b;font-size:1rem;line-height:1.8}
-body.home-minimal .minimal-actions{display:flex;justify-content:center;align-items:center;gap:27px;margin-top:34px}
-body.home-minimal .minimal-actions .btn{background:#294b3e;border-color:#294b3e;border-radius:4px;padding:14px 20px;font-size:.88rem}
-body.home-minimal .minimal-link{color:#465b4e;font-size:.85rem;text-decoration:none;border-bottom:1px solid #b9c0b8;padding-bottom:3px}
-body.home-minimal .minimal-rule{height:1px;background:#e8e6df;max-width:600px;margin:76px auto 22px}
-body.home-minimal .minimal-points{display:flex;justify-content:center;gap:42px;color:#899189;font-size:.7rem;letter-spacing:.04em}
-body.home-minimal .minimal-points span+span:before{content:'·';margin-right:42px;color:#b2b8b0}
-body.home-minimal .minimal-find{background:#f1f2ed;padding:68px 0}
-body.home-minimal .minimal-find-inner{display:grid;grid-template-columns:1fr 1fr;gap:70px;align-items:center;max-width:960px}
-body.home-minimal .minimal-find h2{font-family:Georgia,serif;font-size:2.25rem;line-height:1.1;letter-spacing:-.04em;font-weight:400;color:#263b31;margin:0 0 12px}
-body.home-minimal .minimal-find-copy{color:#727b73;font-size:.9rem;margin:0}
-body.home-minimal .minimal-search{background:transparent}
-body.home-minimal .minimal-search>label{display:block;font-size:.62rem;letter-spacing:.15em;font-weight:700;color:#879187;margin-bottom:12px}
-body.home-minimal .minimal-search .search{border:0;border-bottom:1px solid #cbd1c8;border-radius:0;background:transparent;padding:10px 0}
-body.home-minimal .minimal-search .search input{border:0;background:transparent;box-shadow:none;color:#263b31}
-body.home-minimal .minimal-search .search svg{stroke:#748176}
-body.home-minimal .minimal-search #results{margin-top:14px;min-height:30px}
-body.home-minimal .res{border-bottom:1px solid #dfe3dc;color:#263b31}
-body.home-minimal .res:hover{background:#e9ede7}
-body.home-minimal .site{background:#fbfaf7;border-top:1px solid #e9e7e0;padding:22px 0}
-body.home-minimal .site a{color:#68716b}
-@media(max-width:700px){body.home-minimal .nav .wrap{height:68px}body.home-minimal .nav nav{gap:13px}body.home-minimal .nav .lnk{font-size:.76rem}body.home-minimal .minimal-hero{padding:82px 0 65px}body.home-minimal .minimal-hero h1{font-size:clamp(3rem,12vw,4.6rem)}body.home-minimal .minimal-lead{font-size:.92rem;max-width:440px}body.home-minimal .minimal-actions{flex-direction:column;gap:18px}body.home-minimal .minimal-rule{margin-top:55px}body.home-minimal .minimal-points{gap:13px;flex-wrap:wrap;font-size:.65rem}body.home-minimal .minimal-points span+span:before{margin-right:13px}body.home-minimal .minimal-find{padding:52px 0}body.home-minimal .minimal-find-inner{grid-template-columns:1fr;gap:28px}body.home-minimal .minimal-find h2{font-size:2rem}}
-
 """
 for _page_name in ("ADMIN_PAGE", "GUEST_PAGE", "LANDING_PAGE", "AUTH_PAGE", "NOTFOUND_PAGE"):
     globals()[_page_name] = globals()[_page_name].replace(
         "</style></head>", PREMIUM_CSS + "</style></head>", 1
     )
-# Shop button styles (added to the signed-in page only).
-ADMIN_PAGE = ADMIN_PAGE.replace("</style></head>", r"""
-.shop-head{flex-basis:100%;text-align:left;font-weight:600;color:var(--text)}
-.shops{flex-basis:100%;display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:8px;margin-bottom:8px}
-.shop{display:flex;flex-direction:column;align-items:center;gap:8px;padding:12px 6px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--text);text-decoration:none;text-align:center;font-size:.8rem;font-weight:600;line-height:1.25}
-.shop:hover{border-color:var(--accent)}
-.shop:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.shop-logo{position:relative;width:40px;height:40px;border-radius:8px;display:grid;place-items:center;overflow:hidden;background:#f0f2ec;color:#294f42;font-size:1.1rem}
-.shop-logo::before{content:attr(data-letter)}
-.shop-logo img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#fff;padding:4px;box-sizing:border-box}
-</style></head>""", 1)
-
 # ---------------------------------------------------------------------------
 # Delivery address form, voucher pop-up and buy pop-up styling
 # ---------------------------------------------------------------------------
@@ -4165,23 +3835,16 @@ DASH_JS = r"""
 (function(){const $=id=>document.getElementById(id);let form,asked=false;
 const btn=document.createElement('button');btn.type='button';btn.className='ghost';btn.textContent='Delivery address';
 document.querySelector('.meta-row').appendChild(btn);
-const card=document.createElement('section');card.className='vcard';card.setAttribute('aria-label','Your vouchers');
-card.innerHTML='<h3>Your vouchers</h3><p>5% back from each shop, on up to R15 000 of gifts (R750 per shop).</p><div class="vrows"></div>';
-document.querySelector('.stats').after(card);
 const rand=n=>'R'+Math.round(n).toLocaleString('en-US').replace(/,/g,' ');
 function open(){form=mkDelivery($('dlv-box'),state.delivery);$('dlv-err').textContent='';$('dlv').showModal()}
 btn.onclick=open;
 $('dlv-form').onsubmit=async e=>{e.preventDefault();const d=await api('/api/settings',{delivery:form.get()});
   if(d.error){$('dlv-err').textContent=d.error;return}$('dlv').close();window.toast('Delivery address saved');load()};
 new MutationObserver(()=>{
-  const rows=card.querySelector('.vrows');rows.textContent='';
   for(const v of state.vouchers){
-    const d=document.createElement('div');
-    d.innerHTML='<span></span><b></b><div class="bar"><i></i></div><small></small>';
-    d.querySelector('span').textContent=v.shop;d.querySelector('b').textContent=v.earned;
-    d.querySelector('i').style.width=Math.min(100,v.spent/150)+'%';
-    d.querySelector('small').textContent=rand(v.spent)+' of R15 000 bought';
-    rows.appendChild(d);
+    const t=document.querySelector('.shop[data-shop="'+v.shop+'"]');if(!t)continue;
+    t.querySelector('small').textContent=v.spent?v.earned+' earned on '+rand(v.spent):'5% voucher, up to R750';
+    t.querySelector('.meter i').style.width=Math.min(100,v.spent/150)+'%';
   }
   if(!state.delivery&&!asked){asked=true;open()}
 }).observe($('s-items'),{childList:true});
@@ -4204,14 +3867,10 @@ TOUR_CSS = r"""
 TOUR_JS = r"""
 (function(){const $=id=>document.getElementById(id);
 const TOUR=[
- ['header','Start with your details','There are three things to do: fill in your details, add gifts, then share your link. Here, add your title, wedding date and a message to guests, and check your delivery address.'],
- ['#add','Add one gift by its link','Open a product page in any shop, copy its address, paste it here and press Add item. If the price is missing, press Edit on the gift and type it in.'],
- ['#open-bulk','Add many at once','Press Add many, then paste several product links, one per line, or a whole copied shop page. It also has a bookmark for browsers that cannot use the extension.'],
- ['.shopbar .shops','Browse a shop','Press a shop to open it, find a product, then copy its link back here. For a shop that is not listed, use the “Another shop” box underneath.'],
- ['#ext-open','Add from the shop page','On a computer, install the browser extension for Chrome or Edge. It puts an Add to registry button on shop pages, so there is nothing to copy.'],
- ['.drophint','Drag or copy and paste','On a computer, drag a product from a shop window and drop it on this page. You can also copy part of a shop page and press Ctrl+V here.'],
- ['.share','Share your link','When your gifts are in, press Preview to see what guests see. Then send them this link.'],
- ['.vcard','Earn 5% in vouchers','Gifts from Superbalist, Incredible Connection and Dial a Bed have a 5% icon. When a guest buys one through __BRAND__, you earn a voucher from that shop worth 5%, on up to R15 000 of gifts per shop (R750 each). Buying at the shop directly or marking it as gifted yourself does not count. Track your vouchers here.']
+ ['header','Your details','Add your title, wedding date and a message to guests.'],
+ ['.addbox','Add your gifts here','Paste a product link and press Add gift. You can also add several at once or get the browser extension, which adds gifts straight from a shop page.'],
+ ['.shops','Earn 5% in vouchers','When a guest buys a gift from one of these shops through __BRAND__, you earn a 5% voucher from that shop, on up to R15 000 of gifts per shop.'],
+ ['.share','Share your link','Preview what guests see, then share the link with them.']
 ];
 const box=document.createElement('dialog');box.id='tour';box.setAttribute('aria-labelledby','tour-h');
 box.innerHTML='<div class="ring"></div><div class="bubble"><h2 id="tour-h"></h2><p aria-live="polite"></p><div class="tnav"><small></small><button type="button" class="ghost" data-a="skip">Skip</button><button type="button" class="ghost" data-a="back">Back</button><button type="button" class="primary" data-a="next">Next</button></div></div>';
@@ -4272,6 +3931,88 @@ GUEST_PAGE = GUEST_PAGE.replace("</style></head>", FLOW_CSS + "</style></head>",
 AUTH_PAGE = _extend(AUTH_PAGE, VOUCHER_HTML, AUTH_FLOW_JS)
 ADMIN_PAGE = _extend(ADMIN_PAGE, DASH_HTML, DASH_JS + TOUR_JS)
 ADMIN_PAGE = ADMIN_PAGE.replace("</style></head>", TOUR_CSS + "</style></head>", 1)
+
+DASH_STYLE = r"""
+body{padding:0 20px 80px}
+main{max-width:1040px;margin:0 auto}
+.top{position:sticky;top:0;z-index:6;display:flex;align-items:center;gap:16px;flex-wrap:wrap;margin:0 -20px;padding:12px 20px;background:rgba(247,246,241,.94);backdrop-filter:blur(14px);border-bottom:1px solid var(--line)}
+.brandlink{margin-right:auto;text-decoration:none;color:inherit;font-family:var(--serif);font-size:1.3rem}
+.brandlink b span{display:none}
+.share{display:flex;align-items:center;gap:4px}
+.share>span,.share input{display:none}
+.top .ghost{border:0;padding:8px 12px;font-size:.88rem;font-weight:600;text-decoration:none;color:var(--accent)}
+.top .ghost:hover{background:var(--wash)}
+.acct{display:flex;align-items:center;gap:8px;font-size:.82rem;color:var(--muted);border-left:1px solid var(--line);padding-left:12px}
+.acct .ghost{color:var(--muted)}
+header{padding:36px 0 26px}
+#title,#message{display:block;width:100%;border:0;border-radius:6px;background:transparent;box-shadow:none;padding:2px 6px;margin-left:-6px}
+#title{font-family:var(--serif);font-size:clamp(1.9rem,4.5vw,2.8rem);line-height:1.2}
+#message{color:var(--muted);resize:none;field-sizing:content;max-width:640px}
+#title:hover,#message:hover{background:var(--wash)}
+#title:focus,#message:focus{background:var(--surface)}
+.meta-row{display:flex;gap:8px 22px;flex-wrap:wrap;align-items:center;margin-top:12px;font-size:.86rem;color:var(--muted)}
+.meta-row label{display:flex;align-items:center;gap:8px;margin:0}
+.meta-row input[type=date]{border:1px solid var(--line);padding:4px 8px}
+.meta-row input[type=checkbox]{accent-color:var(--accent);width:16px;height:16px}
+.meta-row .ghost{border:0;padding:4px 0;color:var(--accent);text-decoration:underline;text-underline-offset:4px}
+.bar{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+.tabs{display:inline-flex;gap:4px;padding:4px;border-radius:999px;background:var(--wash)}
+.tab{border:0;border-radius:999px;padding:7px 20px;background:transparent;font-weight:600;color:var(--muted)}
+.tab[aria-selected=true]{background:var(--surface);color:var(--text);box-shadow:var(--shadow)}
+.stats{display:flex;gap:20px;flex-wrap:wrap;font-size:.86rem;color:var(--muted)}
+.stats b{font-family:var(--serif);font-size:1.25rem;color:var(--text)}
+.addbox{background:linear-gradient(135deg,#2c5446,#1d3b31);color:#fffefa;border-radius:24px;padding:28px;margin-bottom:28px;box-shadow:var(--shadow-lg)}
+.addbox h2{margin:0 0 14px;font-size:1.6rem;font-weight:500}
+#add{display:flex;gap:6px;padding:6px;background:#fffefa;border-radius:14px}
+#add .field{flex:1;min-width:0;border:0;background:transparent;color:#20332c}
+#add:focus-within{box-shadow:0 0 0 3px #d9bd85}
+#add .field:focus{box-shadow:none}
+#add .primary{white-space:nowrap;border-radius:10px;padding:12px 24px}
+#status:not(:empty){margin-top:10px;padding:9px 14px;border-radius:10px;background:#fffefa;color:#20332c;font-size:.9rem}
+#status.error:not(:empty){color:#a8402f}
+.shop-head{margin:22px 0 10px;font-size:.9rem;color:#d5e2da}
+.shops{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.shop{display:flex;gap:12px;align-items:center;padding:14px;border-radius:14px;background:rgba(255,255,255,.09);border:1px solid rgba(255,255,255,.14);color:inherit;text-decoration:none;transition:background .15s,border-color .15s}
+.shop:hover{background:rgba(255,255,255,.16);border-color:#d9bd85}
+.shop-logo{flex:none;position:relative;width:40px;height:40px;border-radius:10px;overflow:hidden;display:grid;place-items:center;background:#fff;color:#294f42;font-weight:700}
+.shop-logo::before{content:attr(data-letter)}
+.shop-logo img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;padding:5px;background:#fff}
+.shop-text{flex:1;min-width:0}
+.shop-text b{display:block;font-size:.92rem;line-height:1.3}
+.shop-text small{display:block;font-size:.78rem;color:#d5e2da}
+.meter{display:block;height:3px;margin-top:6px;border-radius:2px;background:rgba(255,255,255,.18);overflow:hidden}
+.meter i{display:block;width:0;height:100%;background:#d9bd85}
+.addmore{display:flex;align-items:center;flex-wrap:wrap;gap:8px 22px;margin-top:18px;font-size:.86rem}
+.addmore button{border:0;background:transparent;padding:4px 0;color:#fffefa;font-weight:600;text-decoration:underline;text-decoration-color:#d9bd85;text-underline-offset:5px}
+.drophint{margin-left:auto;color:#b9cbc1}
+@media(hover:none){.drophint{display:none}}
+.tools{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:16px}
+.grid{grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:18px}
+.card .pic{aspect-ratio:1.15/1}
+.card .actions{gap:2px;margin-left:-4px}
+.card .actions button{border:0;padding:6px 4px;font-size:.78rem;color:var(--accent);font-weight:600}
+.card .actions button:hover{background:var(--wash)}
+.card .actions button:last-child{margin-left:auto;color:var(--muted)}
+.order{background:var(--surface);border-radius:14px;padding:18px 20px;margin-bottom:12px}
+.order .head{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;font-family:var(--serif);font-size:1.1rem}
+.order .meta{font-size:.85rem;color:var(--muted)}
+.order ul{margin:10px 0 0;padding-left:18px}
+.order .msg{margin-top:10px;padding-left:12px;border-left:3px solid var(--brass);font-family:var(--serif);font-style:italic}
+.warn{font-size:.8rem}
+.empty{text-align:center;color:var(--muted);padding:32px 0}
+@media(max-width:680px){
+  body{padding:0 14px 80px}
+  .top{margin:0 -14px;padding:8px 14px;gap:4px;position:static}
+  .acct{border:0;padding:0}
+  .acct #who{display:none}
+  .share{order:3;width:100%}
+  .addbox{padding:20px 16px;border-radius:18px}
+  #add{flex-direction:column}
+  .shops{grid-template-columns:1fr}
+  .drophint{margin-left:0}
+}
+"""
+ADMIN_PAGE = ADMIN_PAGE.replace("</style></head>", DASH_STYLE + "</style></head>", 1)
 
 # ---------------------------------------------------------------------------
 # Server
