@@ -1961,7 +1961,7 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:.9r
 <p>No copying or pasting. Works in Chrome or Edge on a computer.</p>
 <ol class="steps">
 <li><b>Install our browser extension (once)</b><button class="primary" type="button" id="ext-open">Get the browser extension</button></li>
-<li><b>Visit a shop and open a product you love</b><div class="shops">__SHOPS__</div></li>
+<li><b>Visit ANY shop and open a product you love</b><span style="display:block;margin-bottom:8px">Items from the following shops get you a voucher when guests buy them through Evermore:</span><div class="shops">__SHOPS__</div></li>
 <li><b>Press “Add this item to registry” on the shop's page</b><span>The button appears at the bottom right, and the gift is on your list when you come back to this page.</span></li>
 </ol>
 </div>
@@ -3301,62 +3301,48 @@ __FAV__
 </nav></div></header>
 
 <main>
-<section class="hero"><div class="wrap">
-<div>
-<div class="kicker">Wedding gift registry</div>
-<h1>Gifts for the life you&rsquo;re <em>building</em> together.</h1>
-<p class="lead">Add gifts from any shop in seconds, share one beautiful link, and see exactly who gave what, with their kind words, in one place.</p>
-<div class="cta-row">
+<section class="l-hero">
+<div class="l-stickers" aria-hidden="true"><i>🎁</i><i>🥂</i><i>🛏️</i><i>💐</i><i>☕</i><i>💍</i></div>
+<div class="wrap">
+<h1>Say &ldquo;I do&rdquo; to gifts you&rsquo;ll <span>love</span></h1>
+<p>Any shop. One link. No double toasters.</p>
+<div class="l-cta">
 <a class="btn" id="hero-create" href="/signup">Create your registry</a>
 <a class="btn alt" href="#find">Find a registry</a>
 </div>
-<div class="trust"><span>Free to set up</span><span>Works with any online shop</span><span>Guests need no account</span></div>
-</div>
-<div class="mock" aria-hidden="true">
-<div class="mock-card back"></div>
-<div class="mock-card">
-<div class="mock-head"><b>Thandi &amp; Sipho</b><small>12 June 2027</small></div>
-<div class="mock-bar"><i style="width:38%"></i></div><small>3 of 8 gifts chosen</small>
-<div class="mock-items">
-<div><i class="g1"></i><b>Cast-iron casserole</b><span>R 2 450</span></div>
-<div><i class="g2"></i><b>Linen duvet set</b><span>R 1 899</span></div>
-<div class="done"><i class="g3"></i><b>Espresso machine</b><span>Chosen</span></div>
-</div></div>
-<div class="mock-pill">Sample registry</div>
-</div>
 </div></section>
 
-<section class="block tint" id="how"><div class="wrap">
-<div class="sec-head"><h2>From first link to thank-you list, in three steps.</h2><p>No spreadsheets, no store lock-in, nothing for your guests to sign up for.</p></div>
-<div class="steps">
-<div class="step"><div class="n">01</div><h3>Add what you love</h3><p>Paste a product link, drag a product in, or use the browser extension. Pictures and prices are picked up for you.</p></div>
-<div class="step"><div class="n">02</div><h3>Share your link</h3><p>Send guests your link. They buy at the shop using your delivery address, or right here for Superbalist, Incredible Connection and Dial a Bed.</p></div>
-<div class="step"><div class="n">03</div><h3>See every gift</h3><p>Each gift is marked as chosen so nobody doubles up, and every order arrives with the guest&rsquo;s message.</p></div>
-</div></div></section>
+<section class="wrap" aria-labelledby="v-title">
+<div class="l-voucher">
+<div>
+<h2 id="v-title"><b>5%</b> back in vouchers 🎉</h2>
+<p>Up to <strong>R2 250</strong> across three shops.</p>
+<small>5% of gifts guests buy through __BRAND__, on up to R15 000 per shop (R750 each).</small>
+</div>
+<div class="l-shops">__LSHOPS__</div>
+</div></section>
 
-<section class="block" id="find"><div class="wrap find">
-<div class="sec-head" style="margin:0"><h2>Looking for a couple&rsquo;s registry?</h2><p>Search by the names on the invitation. If a couple has chosen to be listed, you&rsquo;ll find them here. Otherwise, ask them for their link.</p></div>
+<section class="l-how wrap" id="how">
+<h2>Easy as 1, 2, 3</h2>
+<ol>
+<li><i aria-hidden="true">🛍️</i><h3>Pick</h3><p>Add gifts from any shop.</p></li>
+<li><i aria-hidden="true">💌</i><h3>Share</h3><p>Send guests one link.</p></li>
+<li><i aria-hidden="true">🥳</i><h3>Celebrate</h3><p>Gifts and messages roll in.</p></li>
+</ol>
+<ul class="l-chips"><li>✨ Free to set up</li><li>🙌 Guests need no account</li><li>✅ No duplicate gifts</li><li>📱 Great on phones</li></ul>
+</section>
+
+<section class="l-find" id="find"><div class="wrap">
+<h2>Find a couple 🔎</h2>
 <div class="finder">
-<div class="search"><svg viewBox="0 0 24 24" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg><input id="q" type="search" placeholder="Search names, e.g. Thandi" aria-label="Search for a registry" autocomplete="off"></div>
+<div class="search"><svg viewBox="0 0 24 24" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg><input id="q" type="search" placeholder="Type their names" aria-label="Search for a registry" autocomplete="off"></div>
 <div id="results" role="status"><div class="res-note">Type at least two letters to search.</div></div>
 </div></div></section>
 
-<section class="block tint"><div class="wrap">
-<div class="sec-head"><h2>Everything a registry should be.</h2></div>
-<div class="feats">
-<div class="feat"><h3>Any shop, anywhere</h3><p>Not tied to one store. Add gifts from Takealot, Amazon or any shop with a product page.</p></div>
-<div class="feat"><h3>No duplicate gifts</h3><p>Once a gift is bought it is marked as chosen straight away, so nothing arrives twice.</p></div>
-<div class="feat"><h3>Messages included</h3><p>Guests leave a note with their gift, and you can download every order as a spreadsheet.</p></div>
-<div class="feat"><h3>Beautiful on phones</h3><p>Guests are mostly on their phones. The registry looks and feels right on any screen.</p></div>
-<div class="feat"><h3>Yours alone</h3><p>Your registry lives behind your own login. Only you can add, edit or see orders.</p></div>
-<div class="feat"><h3>Share it your way</h3><p>One clean link for the invitation, the group chat or a QR code at the venue.</p></div>
-</div></div></section>
-
-<section class="band"><div class="wrap"><div class="box">
-<h2>Start your registry today.</h2>
-<p>It takes about two minutes to set up. Add your first gift before the kettle boils.</p>
+<section class="wrap"><div class="l-band">
+<h2>Ready to start? 💕</h2>
 <a class="btn" href="/signup">Create your registry</a>
-</div></div></section>
+</div></section>
 </main>
 
 <footer class="site"><div class="wrap">
@@ -4038,6 +4024,64 @@ header{padding:36px 0 26px}
 }
 """
 ADMIN_PAGE = ADMIN_PAGE.replace("</style></head>", DASH_STYLE + "</style></head>", 1)
+
+LAND_STYLE = r"""
+.nav nav a{white-space:nowrap}
+.l-hero{position:relative;text-align:center;padding:88px 0 96px;overflow:hidden;background:radial-gradient(circle at 12% 20%,#ffe1d3,transparent 38%),radial-gradient(circle at 88% 15%,#e8defa,transparent 40%),radial-gradient(circle at 70% 100%,#fff0bd,transparent 42%),radial-gradient(circle at 20% 100%,#d9eddf,transparent 45%)}
+.l-hero .wrap{position:relative}
+.l-hero h1{font-size:clamp(2.8rem,7vw,5.4rem);line-height:1.02;letter-spacing:-.035em;max-width:9em;margin:0 auto 18px;font-weight:600}
+.l-hero h1 span{display:inline-block;color:#d4553a;font-style:italic;transform:rotate(-4deg)}
+.l-hero p{font-size:1.25rem;margin:0 0 30px}
+.l-cta{display:flex;gap:12px;justify-content:center;flex-wrap:wrap}
+.l-hero .btn,.l-band .btn{border-radius:999px;padding:15px 30px;font-size:1.05rem}
+.l-hero .btn.alt{background:#fff}
+.l-stickers i{position:absolute;display:grid;place-items:center;width:82px;height:82px;border-radius:26px;background:#fff;box-shadow:var(--shadow-lg);font-style:normal;font-size:2.5rem;rotate:-9deg;animation:l-bob 5s ease-in-out infinite}
+.l-stickers i:nth-child(1){left:6%;top:12%}
+.l-stickers i:nth-child(2){left:13%;top:46%;rotate:8deg;animation-delay:-1s}
+.l-stickers i:nth-child(3){left:5%;bottom:8%;animation-delay:-2s}
+.l-stickers i:nth-child(4){right:6%;top:12%;rotate:10deg;animation-delay:-3s}
+.l-stickers i:nth-child(5){right:13%;top:46%;animation-delay:-4s}
+.l-stickers i:nth-child(6){right:5%;bottom:8%;rotate:7deg;animation-delay:-1.5s}
+@keyframes l-bob{50%{translate:0 -14px}}
+.l-voucher{display:grid;grid-template-columns:1fr 1.1fr;gap:32px;align-items:center;margin-top:-36px;position:relative;padding:40px;border-radius:40px;background:#ffd86b;color:#2b2410;box-shadow:var(--shadow-lg)}
+.l-voucher h2{font-size:clamp(1.7rem,3vw,2.3rem);line-height:1.1;margin:0 0 8px}
+.l-voucher h2 b{display:block;font-size:3.2em;line-height:1}
+.l-voucher p{font-size:1.2rem;margin:0 0 10px}
+.l-voucher small{display:block;font-size:.8rem;max-width:34em}
+.l-shops{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.l-shop{display:flex;flex-direction:column;align-items:center;gap:10px;padding:22px 8px;border-radius:26px;background:#fff;text-align:center;text-decoration:none;font-weight:700;font-size:.9rem;line-height:1.25;transition:transform .2s}
+.l-shop:hover{transform:translateY(-6px) rotate(-2deg)}
+.l-logo{position:relative;width:64px;height:64px;border-radius:18px;display:grid;place-items:center;overflow:hidden;background:#fff3cc;font-size:1.8rem}
+.l-logo img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;padding:6px;background:#fff}
+.l-how{text-align:center;padding-top:84px;padding-bottom:72px}
+.l-how h2,.l-find h2,.l-band h2{font-size:clamp(2rem,4vw,3rem);margin:0 0 30px;letter-spacing:-.025em}
+.l-how ol{list-style:none;padding:0;margin:0 0 28px;display:grid;grid-template-columns:repeat(3,1fr);gap:18px}
+.l-how li{padding:30px 18px;border-radius:32px;background:#ffe4d8}
+.l-how li:nth-child(2){background:#eae2fb}
+.l-how li:nth-child(3){background:#dcefe1}
+.l-how li i{font-style:normal;font-size:3.4rem}
+.l-how h3{font-size:1.6rem;margin:8px 0 2px}
+.l-how li p{margin:0}
+.l-chips{list-style:none;padding:0;margin:0;display:flex;gap:10px;justify-content:center;flex-wrap:wrap}
+.l-chips li{padding:9px 16px;border-radius:999px;background:#fff;border:1px solid var(--line);font-weight:600;font-size:.9rem}
+.l-find{text-align:center;padding:64px 0;background:#eaf0e9}
+.l-find .finder{max-width:620px;margin:0 auto;text-align:left;border-radius:26px}
+.l-find #results{min-height:0}
+.l-find .res-note{padding:14px}
+.l-band{margin:72px 0;padding:56px 24px;border-radius:40px;text-align:center;background:linear-gradient(120deg,#ffd9cb,#e8defa)}
+@media(max-width:980px){.l-stickers{display:none}}
+@media(max-width:780px){
+  .l-hero{padding:52px 0 76px}
+  .l-voucher{grid-template-columns:1fr;padding:28px 18px;margin-left:14px;margin-right:14px;text-align:center}
+  .l-voucher small{margin:auto}
+  .l-how ol{grid-template-columns:1fr}
+  .l-band{margin-left:14px;margin-right:14px}
+}
+"""
+LANDING_PAGE = LANDING_PAGE.replace("__LSHOPS__", "".join(
+    f'<a class="l-shop" href="https://{host}" target="_blank" rel="noopener"><span class="l-logo" aria-hidden="true">{name[0]}'
+    f'<img src="https://www.google.com/s2/favicons?domain={host}&amp;sz=128" alt="" onerror="this.remove()"></span>{name}</a>'
+    for name, host in VOUCHER_PARTNERS)).replace("__BRAND__", BRAND).replace("</style></head>", LAND_STYLE + "</style></head>", 1)
 
 # ---------------------------------------------------------------------------
 # Server
