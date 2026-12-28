@@ -1994,15 +1994,15 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:.9r
 <span class="shop-head">Another shop? Paste its link</span>
 <input class="field" id="shop-url" placeholder="Any shop website, e.g. www.myfavouriteshop.co.za" aria-label="Shop website">
 <button class="ghost" id="shop-open" type="button">Open</button>
-<button class="ghost" id="ext-open" type="button">Get the browser extension</button>
 </div>
+<div class="extension-guide"><div class="guide-copy"><div class="guide-icon" aria-hidden="true">＋</div><div><h3>The easiest way to add gifts</h3><p>Install the Evermore browser extension once. Then, while browsing any shop, click “Add to registry” to save a gift here automatically — no copying and pasting links.</p></div></div><button class="primary" id="ext-open" type="button">Set up browser extension</button></div>
 <form id="add">
 <input class="field" id="url" type="url" inputmode="url" placeholder="Paste a product link" required>
 <button class="primary" id="go" type="submit">Add item</button>
 <button class="ghost" id="open-bulk" type="button">Add many</button>
 </form>
 <div id="status" role="status"></div>
-<div class="drophint"><b>Add products without pasting links.</b><br>Easiest: install the browser extension (button above) for an Add button on every shop page. Or drag a product from your shop window and drop it anywhere on this page, or copy part of the shop page (<b>Ctrl+A</b>, then <b>Ctrl+C</b>) and press <b>Ctrl+V</b> here.</div>
+<div class="drophint"><b>Prefer another way?</b> You can also drag a product from a shop window and drop it anywhere on this page, or copy a shop page (<b>Ctrl+A</b>, then <b>Ctrl+C</b>) and paste it here with <b>Ctrl+V</b>.</div>
 <div class="grid" id="grid"></div>
 <div class="empty" id="empty" hidden>Your registry is empty. Paste a product link above to add the first item.</div>
 </section>
@@ -3405,122 +3405,45 @@ _FAV = ('<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3
         '%3Crect x=%279%27 y=%279%27 width=%2714%27 height=%2714%27 transform=%27rotate(45 16 16)%27 fill=%27%23a98a52%27/%3E%3C/svg%3E">')
 
 LANDING_PAGE = r'''<!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="wedding-registry" content="site">
-<meta name="description" content="Create a beautiful wedding gift registry from any shop, or find a couple's registry.">
-<title>__BRAND__ | Wedding gift registry</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="wedding-registry" content="site"><meta name="description" content="Create a wedding gift registry that feels like you. Add gifts from any shop and share one beautiful link.">
+<title>__BRAND__ | A wedding registry, your way</title>
 __FAV__
-<style>
-/*BASE*/
-</style></head>
-<body>
-<header class="nav"><div class="wrap">
-<a class="brand" href="/"><i></i>__BRAND__</a>
-<nav>
-<a class="lnk hide-s" href="#how">How it works</a>
-<a class="lnk hide-s" href="#find">Find a registry</a>
-<a class="lnk" id="nav-login" href="/login">Log in</a>
-<a class="btn sm" id="nav-create" href="/signup">Create a registry</a>
+<style>/*BASE*/</style></head>
+<body class="home-redesign">
+<header class="nav"><div class="wrap"><a class="brand" href="/"><i></i>__BRAND__</a><nav>
+<a class="lnk hide-s" href="#how">The idea</a><a class="lnk hide-s" href="#find">Find a registry</a><a class="lnk" id="nav-login" href="/login">Log in</a><a class="btn sm" id="nav-create" href="/signup">Make it yours <span aria-hidden="true">↗</span></a>
 </nav></div></header>
-
 <main>
-<section class="hero"><div class="wrap">
-<div>
-<div class="kicker">Wedding gift registry</div>
-<h1>Gifts for the life you&rsquo;re <em>building</em> together.</h1>
-<p class="lead">Add gifts from any shop in seconds, share one beautiful link, and see exactly who gave what, with their kind words, in one place.</p>
-<div class="cta-row">
-<a class="btn" id="hero-create" href="/signup">Create your registry</a>
-<a class="btn alt" href="#find">Find a registry</a>
-</div>
-<div class="trust"><span>Free to set up</span><span>Works with any online shop</span><span>Guests need no account</span></div>
-</div>
-<div class="mock" aria-hidden="true">
-<div class="mock-card back"></div>
-<div class="mock-card">
-<div class="mock-head"><b>Thandi &amp; Sipho</b><small>12 June 2027</small></div>
-<div class="mock-bar"><i style="width:38%"></i></div><small>3 of 8 gifts chosen</small>
-<div class="mock-items">
-<div><i class="g1"></i><b>Cast-iron casserole</b><span>R 2 450</span></div>
-<div><i class="g2"></i><b>Linen duvet set</b><span>R 1 899</span></div>
-<div class="done"><i class="g3"></i><b>Espresso machine</b><span>Chosen</span></div>
-</div></div>
-<div class="mock-pill">Sample registry</div>
-</div>
-</div></section>
-
-<section class="block tint" id="how"><div class="wrap">
-<div class="sec-head"><h2>From first link to thank-you list, in three steps.</h2><p>No spreadsheets, no store lock-in, nothing for your guests to sign up for.</p></div>
-<div class="steps">
-<div class="step"><div class="n">01</div><h3>Add what you love</h3><p>Paste a product link, drag a product in, or use the browser extension. Pictures and prices are picked up for you.</p></div>
-<div class="step"><div class="n">02</div><h3>Share your link</h3><p>Send guests your link. They buy at the shop using your delivery address, or right here for Superbalist, Incredible Connection and Dial a Bed.</p></div>
-<div class="step"><div class="n">03</div><h3>See every gift</h3><p>Each gift is marked as chosen so nobody doubles up, and every order arrives with the guest&rsquo;s message.</p></div>
+<section class="hero hero-new"><div class="hero-art" aria-hidden="true"><div class="art-orbit orbit-one"></div><div class="art-orbit orbit-two"></div><div class="art-sun"></div><div class="art-ribbon ribbon-a"></div><div class="art-ribbon ribbon-b"></div><div class="art-stamp">THE<br>GOOD<br>STUFF</div><div class="art-caption">A little wish list<br>for a big new chapter.</div><span class="art-spark spark-one">✳</span><span class="art-spark spark-two">✦</span></div>
+<div class="wrap hero-inner"><div class="hero-copy"><div class="kicker"><span></span> FOR THE NEXT CHAPTER</div><h1>Make room for<br>the <em>good stuff.</em></h1><p class="lead">A wedding registry that feels like you. Gather the things you love from the shops you love, then share one lovely link with everyone who wants to celebrate you.</p><div class="cta-row"><a class="btn" id="hero-create" href="/signup">Create your registry <span aria-hidden="true">↗</span></a><a class="text-cta" href="#find">I’m looking for a couple <span aria-hidden="true">→</span></a></div><div class="hero-note"><span class="note-mark">✳</span><span>Thoughtful gifts. No store lock-in. No guest sign-up.</span></div></div>
+<div class="hero-side" aria-hidden="true"><div class="side-word">TOGETHER</div><div class="side-rule"></div><p>All the little things<br>that make a place<br>feel like <i>yours.</i></p><div class="side-bottom"><span>01 / 03</span><span>THE WEDDING LIST, REIMAGINED</span></div></div></div><div class="hero-bottomline"><span>YOUR STORY, YOUR STYLE</span><span>SCROLL TO EXPLORE ↓</span></div></section>
+<section class="intro-strip" id="how"><div class="wrap intro-grid"><div class="intro-label">A BETTER WAY<br>TO WISH WELL</div><h2>Less admin.<br><em>More anticipation.</em></h2><p>Forget being tied to one retailer or juggling a dozen messages. Your registry brings your wish list, your guests and every thoughtful gesture together.</p></div></section>
+<section class="steps-section"><div class="wrap"><div class="section-top"><span>01 — HOW IT WORKS</span><p>Simple from the first gift to the last thank-you.</p></div><div class="steps-new">
+<article class="step-new"><div class="step-number">01</div><div class="step-symbol">＋</div><h3>Collect your favourites</h3><p>Add products from any online shop. Paste a link, drag a product in, or use the browser extension. We’ll bring the details together.</p></article>
+<article class="step-new"><div class="step-number">02</div><div class="step-symbol">↗</div><h3>Send one lovely link</h3><p>Share your registry with friends and family. Guests can browse on any device, without creating an account.</p></article>
+<article class="step-new"><div class="step-number">03</div><div class="step-symbol">♡</div><h3>Enjoy the good wishes</h3><p>See what’s been chosen and read the messages that come with each gift. No duplicate surprises, just lovely ones.</p></article>
 </div></div></section>
-
-<section class="block" id="find"><div class="wrap find">
-<div class="sec-head" style="margin:0"><h2>Looking for a couple&rsquo;s registry?</h2><p>Search by the names on the invitation. If a couple has chosen to be listed, you&rsquo;ll find them here. Otherwise, ask them for their link.</p></div>
-<div class="finder">
-<div class="search"><svg viewBox="0 0 24 24" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg><input id="q" type="search" placeholder="Search names, e.g. Thandi" aria-label="Search for a registry" autocomplete="off"></div>
-<div id="results" role="status"><div class="res-note">Type at least two letters to search.</div></div>
-</div></div></section>
-
-<section class="block tint"><div class="wrap">
-<div class="sec-head"><h2>Everything a registry should be.</h2></div>
-<div class="feats">
-<div class="feat"><h3>Any shop, anywhere</h3><p>Not tied to one store. Add gifts from Takealot, Amazon or any shop with a product page.</p></div>
-<div class="feat"><h3>No duplicate gifts</h3><p>Once a gift is bought it is marked as chosen straight away, so nothing arrives twice.</p></div>
-<div class="feat"><h3>Messages included</h3><p>Guests leave a note with their gift, and you can download every order as a spreadsheet.</p></div>
-<div class="feat"><h3>Beautiful on phones</h3><p>Guests are mostly on their phones. The registry looks and feels right on any screen.</p></div>
-<div class="feat"><h3>Yours alone</h3><p>Your registry lives behind your own login. Only you can add, edit or see orders.</p></div>
-<div class="feat"><h3>Share it your way</h3><p>One clean link for the invitation, the group chat or a QR code at the venue.</p></div>
-</div></div></section>
-
-<section class="band"><div class="wrap"><div class="box">
-<h2>Start your registry today.</h2>
-<p>It takes about two minutes to set up. Add your first gift before the kettle boils.</p>
-<a class="btn" href="/signup">Create your registry</a>
-</div></div></section>
+<section class="find-section" id="find"><div class="wrap find-new"><div class="find-copy"><div class="kicker"><span></span> HERE FOR THE HAPPY COUPLE?</div><h2>Find their<br><em>little list.</em></h2><p>Search for the couple by name and find the gifts they’ve picked for their next chapter.</p><div class="find-aside">A thoughtful gift starts with knowing what they’ll love.</div></div>
+<div class="finder finder-new"><label for="q">WHO ARE WE CELEBRATING?</label><div class="search"><svg viewBox="0 0 24 24" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg><input id="q" type="search" placeholder="Enter a name…" aria-label="Search for a registry" autocomplete="off"></div><div id="results" role="status"><div class="res-note">Type at least two letters to search.</div></div><div class="finder-foot">Can’t find them? Ask the couple to share their personal registry link.</div></div></div></section>
+<section class="feature-section"><div class="wrap"><div class="section-top"><span>02 — MADE FOR REAL LIFE</span><p>All the details, taken care of.</p></div><div class="feature-grid"><div class="feature-lead"><div class="feature-asterisk">✳</div><h2>More personal<br>than a department<br><em>store list.</em></h2><p>Your home won’t look like everyone else’s. Your registry shouldn’t either.</p></div><div class="feature-list">
+<article><span>01</span><div><h3>Shop wherever you like</h3><p>Choose from Takealot, Amazon or almost any online shop. Your list, your taste.</p></div></article>
+<article><span>02</span><div><h3>No double-ups</h3><p>When a gift is chosen, your registry updates so guests can choose something else.</p></div></article>
+<article><span>03</span><div><h3>Every message, together</h3><p>Keep the lovely notes from your guests alongside the gifts they’ve chosen.</p></div></article>
+<article><span>04</span><div><h3>Made for sharing</h3><p>One clean link works in an invitation, a group chat or as a QR code.</p></div></article>
+</div></div></div></section>
+<section class="closing-section"><div class="closing-mark" aria-hidden="true">✳</div><div class="wrap closing-inner"><div class="kicker">YOUR NEXT CHAPTER STARTS HERE</div><h2>Let the good<br><em>things begin.</em></h2><p>Build a wish list that’s every bit as individual as the life you’re creating together.</p><a class="btn closing-btn" href="/signup">Make your registry <span aria-hidden="true">↗</span></a><div class="closing-foot">FREE TO CREATE <span>✳</span> EASY TO SHARE <span>✳</span> ALL YOUR FAVOURITE SHOPS</div></div></section>
 </main>
-
-<footer class="site"><div class="wrap">
-<span>&copy; <span id="yr"></span> __BRAND__</span>
-<span><a href="#find">Find a registry</a><a href="/login">Log in</a><a href="/signup">Create a registry</a></span>
-</div></footer>
-
+<footer class="site"><div class="wrap"><span>&copy; <span id="yr"></span> __BRAND__</span><span><a href="#find">Find a registry</a><a href="/login">Log in</a><a href="/signup">Create a registry</a></span></div></footer>
 <script>
-const $=id=>document.getElementById(id);
-$('yr').textContent=new Date().getFullYear();
-fetch('/api/me').then(r=>r.json()).then(d=>{
-  if(!d.email)return;
-  $('nav-login').textContent='Dashboard';$('nav-login').href='/admin';
-  $('nav-create').hidden=true;
-  $('hero-create').textContent='Go to your dashboard';$('hero-create').href='/admin';
-}).catch(()=>{});
+const $=id=>document.getElementById(id);$('yr').textContent=new Date().getFullYear();
+fetch('/api/me').then(r=>r.json()).then(d=>{if(!d.email)return;$('nav-login').textContent='Dashboard';$('nav-login').href='/admin';$('nav-create').hidden=true;$('hero-create').textContent='Go to your dashboard';$('hero-create').href='/admin'}).catch(()=>{});
 function el(t,c,x){const n=document.createElement(t);if(c)n.className=c;if(x!==undefined)n.textContent=x;return n}
 function fmt(d){try{return new Date(d+'T00:00:00').toLocaleDateString(undefined,{day:'numeric',month:'long',year:'numeric'})}catch(e){return ''}}
-let timer,seq=0;
-function note(t){const b=$('results');b.textContent='';b.appendChild(el('div','res-note',t))}
-async function search(){
-  const q=$('q').value.trim();
-  if(q.replace(/\s/g,'').length<2){note('Type at least two letters to search.');return}
-  const my=++seq;
-  let d;
-  try{d=await (await fetch('/api/find?q='+encodeURIComponent(q))).json()}catch(e){note('Search is unavailable right now.');return}
-  if(my!==seq)return;
-  if(d.error){note(d.error);return}
-  if(!d.results.length){note('No registries found for \u201c'+q+'\u201d. Check the spelling, or ask the couple for their link.');return}
-  const b=$('results');b.textContent='';
-  for(const r of d.results){
-    const a=el('a','res');a.href='/r/'+encodeURIComponent(r.slug);
-    const t=el('div');t.appendChild(el('b','',r.names));
-    t.appendChild(el('small','',[r.date?fmt(r.date):'',r.count+(r.count===1?' gift':' gifts')].filter(Boolean).join(' \u00b7 ')));
-    a.append(t,el('span','go','View registry \u2192'));b.appendChild(a);
-  }
-}
+let timer,seq=0;function note(t){const b=$('results');b.textContent='';b.appendChild(el('div','res-note',t))}
+async function search(){const q=$('q').value.trim();if(q.replace(/\s/g,'').length<2){note('Type at least two letters to search.');return}const my=++seq;let d;try{d=await (await fetch('/api/find?q='+encodeURIComponent(q))).json()}catch(e){note('Search is unavailable right now.');return}if(my!==seq)return;if(d.error){note(d.error);return}if(!d.results.length){note('No registries found for “'+q+'”. Check the spelling, or ask the couple for their link.');return}const b=$('results');b.textContent='';for(const r of d.results){const a=el('a','res');a.href='/r/'+encodeURIComponent(r.slug);const t=el('div');t.appendChild(el('b','',r.names));t.appendChild(el('small','',[r.date?fmt(r.date):'',r.count+(r.count===1?' gift':' gifts')].filter(Boolean).join(' · ')));a.append(t,el('span','go','View registry →'));b.appendChild(a)}}
 $('q').addEventListener('input',()=>{clearTimeout(timer);timer=setTimeout(search,250)});
-</script></body></html>
-'''
+</script></body></html>'''
 
 AUTH_PAGE = r'''<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
@@ -3949,6 +3872,176 @@ body:has(#panel-items) .dlg{padding:28px}
 @media(prefers-reduced-motion:reduce){
   *,*::before,*::after{scroll-behavior:auto!important;transition:none!important;animation:none!important}
 }
+
+/* Refined landing page: editorial hero, warmer depth and clearer hierarchy. */
+body:has(.hero .mock) .nav{background:rgba(255,254,250,.92);backdrop-filter:blur(16px);border-bottom:1px solid rgba(32,51,44,.07)}
+body:has(.hero .mock) .hero{position:relative;overflow:hidden;background:linear-gradient(118deg,#f4f3ec 0%,#f9f8f3 52%,#e9eee7 100%);padding:104px 0 112px}
+body:has(.hero .mock) .hero:before{content:"";position:absolute;width:520px;height:520px;border:1px solid rgba(176,146,93,.20);border-radius:50%;right:-150px;top:-230px;box-shadow:0 0 0 46px rgba(176,146,93,.035),0 0 0 92px rgba(176,146,93,.025);pointer-events:none}
+body:has(.hero .mock) .hero .wrap{position:relative;z-index:1;align-items:center;gap:clamp(42px,7vw,100px)}
+body:has(.hero .mock) .kicker{display:inline-flex;align-items:center;gap:10px;padding:8px 13px;border:1px solid #d9d8ca;border-radius:999px;background:rgba(255,254,250,.65);font-size:.72rem;letter-spacing:.16em;text-transform:uppercase;color:#68766c;font-weight:700}
+body:has(.hero .mock) .kicker:before{content:"";width:7px;height:7px;border-radius:50%;background:var(--brass)}
+body:has(.hero .mock) .hero h1{max-width:650px;font-size:clamp(3.4rem,6.3vw,5.7rem);line-height:.99;letter-spacing:-.065em;color:#20372e;margin:22px 0}
+body:has(.hero .mock) .hero h1 em{color:#a18350;font-weight:400}
+body:has(.hero .mock) .hero p.lead{max-width:560px;font-size:1.13rem;line-height:1.75;color:#64736a}
+body:has(.hero .mock) .cta-row{margin-top:30px;gap:12px}
+body:has(.hero .mock) .cta-row .btn{padding:15px 23px;border-radius:9px;box-shadow:0 8px 22px rgba(41,79,66,.14)}
+body:has(.hero .mock) .trust{margin-top:27px;gap:18px;color:#68766c;font-size:.78rem}
+body:has(.hero .mock) .mock{filter:drop-shadow(0 28px 34px rgba(32,51,44,.14));transform:rotate(1.5deg)}
+body:has(.hero .mock) .mock-card{border:1px solid rgba(32,51,44,.10);border-radius:20px;box-shadow:var(--shadow-lg)}
+body:has(.hero .mock) .mock-pill{border-radius:999px;box-shadow:var(--shadow)}
+body:has(.hero .mock) section.block{padding:88px 0}
+body:has(.hero .mock) .sec-head h2{font-size:clamp(2rem,3.5vw,2.8rem);letter-spacing:-.045em}
+body:has(.hero .mock) .step,body:has(.hero .mock) .feat{border:1px solid var(--line);border-radius:16px;background:var(--surface);box-shadow:var(--shadow);padding:28px}
+body:has(.hero .mock) .step .n{color:var(--brass);font-size:.78rem;letter-spacing:.14em}
+body:has(.hero .mock) .finder{border:1px solid var(--line);border-radius:18px;box-shadow:var(--shadow);padding:24px;background:var(--surface)}
+body:has(.hero .mock) .band .box{border-radius:22px;box-shadow:var(--shadow-lg);background:linear-gradient(130deg,#294f42,#203c32)}
+body:has(.hero .mock) .site{border-top:1px solid var(--line)}
+/* Dashboard: make the next action obvious and group gift-add methods. */
+body:has(#panel-items){background:linear-gradient(180deg,#f1f2ec 0,#f8f7f2 360px)}
+body:has(#panel-items) .top{max-width:1120px;margin:0 auto 34px;padding:14px 20px;border:1px solid rgba(32,51,44,.08);border-radius:14px;background:rgba(255,254,250,.86);box-shadow:var(--shadow)}
+body:has(#panel-items) header{max-width:820px;margin-bottom:26px}
+body:has(#panel-items) header:before{content:"YOUR WEDDING, YOUR WAY";display:block;margin:0 0 14px;color:var(--brass);font-size:.7rem;font-weight:700;letter-spacing:.18em}
+body:has(#panel-items) #title{font-size:clamp(2.4rem,4vw,3.4rem);font-weight:400}
+body:has(#panel-items) .stats{max-width:820px}
+body:has(#panel-items) .stat{border-radius:14px;box-shadow:var(--shadow);padding:20px}
+body:has(#panel-items) .tabs{max-width:100%;border-bottom:1px solid #dfe2d8}
+body:has(#panel-items) #panel-items{display:block}
+body:has(#panel-items) .shopbar{display:flex;align-items:center;gap:10px;padding:20px 22px;border-radius:16px;box-shadow:var(--shadow);margin-bottom:14px}
+body:has(#panel-items) .shop-head{font-size:.77rem;letter-spacing:.08em;text-transform:uppercase;color:#6c7a70}
+body:has(#panel-items) .shops{grid-template-columns:repeat(auto-fit,minmax(110px,1fr));margin:4px 0 10px}
+body:has(#panel-items) .shop{border-radius:11px;transition:transform .18s,border-color .18s,box-shadow .18s}
+body:has(#panel-items) .shop:hover{transform:translateY(-2px);box-shadow:var(--shadow)}
+body:has(#panel-items) #add{max-width:100%;display:flex;align-items:center;padding:20px 22px;border-radius:16px;box-shadow:var(--shadow);margin:0}
+body:has(#panel-items) #add:before{content:"ADD A GIFT";display:block;flex-basis:100%;font-size:.77rem;letter-spacing:.1em;font-weight:700;color:#6c7a70}
+body:has(#panel-items) #add .field{flex:1;min-width:180px;border-radius:10px;min-height:48px}
+body:has(#panel-items) #add .primary{min-height:48px;border-radius:10px;padding:0 22px}
+body:has(#panel-items) #open-bulk{min-height:48px;border-radius:10px}
+body:has(#panel-items) .extension-guide{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:18px;margin:14px 0;padding:20px 22px;border:1px solid #d9dfd4;border-radius:16px;background:linear-gradient(115deg,#edf1e9,#fffefa);box-shadow:var(--shadow)}
+body:has(#panel-items) .extension-guide .guide-copy{display:flex;align-items:flex-start;gap:14px}
+body:has(#panel-items) .extension-guide .guide-icon{display:grid;place-items:center;flex:0 0 42px;height:42px;border-radius:12px;background:#dce7dc;color:#294f42;font-size:1.2rem}
+body:has(#panel-items) .extension-guide h3{margin:0 0 5px;color:var(--text);font-size:1rem}
+body:has(#panel-items) .extension-guide p{margin:0;color:var(--muted);font-size:.88rem;line-height:1.55}
+body:has(#panel-items) #ext-open{white-space:nowrap;min-height:44px;border-radius:10px;padding:0 18px;background:var(--accent);color:white;border:1px solid var(--accent)}
+body:has(#panel-items) .drophint{border:1px dashed #c6d2c5;border-radius:14px;background:rgba(255,254,250,.72);font-size:.86rem;line-height:1.6}
+body:has(#panel-items) .grid{margin-top:22px}
+@media(max-width:640px){
+ body:has(.hero .mock) .hero{padding:58px 0 68px}
+ body:has(.hero .mock) .hero h1{font-size:clamp(3rem,13vw,4.1rem)}
+ body:has(.hero .mock) .hero .wrap{gap:34px}
+ body:has(#panel-items) .extension-guide{grid-template-columns:1fr}
+ body:has(#panel-items) #ext-open{width:100%}
+ body:has(#panel-items) #add{flex-wrap:wrap}
+ body:has(#panel-items) #add .field{flex-basis:100%}
+}
+
+/* LANDING PAGE: bold editorial direction, intentionally no sample registry */
+body.home-redesign{background:#f6f3ec;color:#1f302a}
+body.home-redesign .nav{background:#f6f3ec;border:0}
+body.home-redesign .nav .wrap{height:82px}
+body.home-redesign .brand{font-family:Georgia,serif;font-size:1.7rem}
+body.home-redesign .brand i{background:#c28c58}
+body.home-redesign .nav .btn{background:#234b3d;border-color:#234b3d}
+body.home-redesign .hero-new{position:relative;isolation:isolate;overflow:hidden;min-height:690px;padding:82px 0 76px;background:#e9eee7;color:#20382e}
+body.home-redesign .hero-new::before{content:"";position:absolute;z-index:-1;inset:0 0 0 48%;background:linear-gradient(135deg,#dce5d9,#c7d5c9 54%,#b6c9bd);clip-path:polygon(16% 0,100% 0,100% 100%,0 100%)}
+body.home-redesign .hero-new .wrap{position:relative;z-index:2;display:grid;grid-template-columns:1.15fr .85fr;align-items:center;gap:4vw}
+body.home-redesign .hero-copy{max-width:690px}
+body.home-redesign .hero-new .kicker,body.home-redesign .find-new .kicker{display:flex;align-items:center;gap:12px;color:#a56d42;font-size:.69rem;font-weight:750;letter-spacing:.2em}
+body.home-redesign .kicker span{width:27px;height:1px;background:#b47c4e;display:inline-block}
+body.home-redesign .hero-new h1{font-size:clamp(4.1rem,8vw,7.6rem);line-height:.88;letter-spacing:-.075em;max-width:760px;margin:25px 0 30px;color:#20382e}
+body.home-redesign .hero-new h1 em,body.home-redesign h2 em{font-weight:400;color:#a86f48}
+body.home-redesign .hero-new p.lead{font-size:1.08rem;line-height:1.8;max-width:34em;color:#52665a}
+body.home-redesign .hero-new .cta-row{align-items:center;margin-top:34px;gap:25px}
+body.home-redesign .hero-new .btn{padding:16px 24px;background:#234b3d;border-color:#234b3d;border-radius:3px}
+body.home-redesign .text-cta{font-size:.9rem;font-weight:700;color:#294b3e;text-decoration:none}
+body.home-redesign .text-cta span{padding-left:8px;color:#a86f48}
+body.home-redesign .hero-note{display:flex;align-items:center;gap:12px;margin-top:42px;color:#65766b;font-size:.78rem}
+body.home-redesign .note-mark{font-size:1.3rem;color:#b47c4e}
+body.home-redesign .hero-side{align-self:end;padding:0 0 52px 9%;position:relative;z-index:2}
+body.home-redesign .side-word{font-family:Georgia,serif;font-size:clamp(2.2rem,4vw,4.4rem);letter-spacing:.13em;color:#294c3e;writing-mode:vertical-rl;transform:rotate(180deg);position:absolute;right:0;top:-25px;opacity:.16}
+body.home-redesign .side-rule{width:52px;height:1px;background:#a56d42;margin:0 0 22px}
+body.home-redesign .hero-side p{font-family:Georgia,serif;font-size:clamp(1.8rem,3vw,3.2rem);line-height:1.18;color:#294b3e;margin:0}
+body.home-redesign .hero-side p i{color:#a86f48}
+body.home-redesign .side-bottom{display:flex;justify-content:space-between;gap:15px;margin-top:75px;padding-top:13px;border-top:1px solid #294b3e40;font-size:.58rem;letter-spacing:.15em;color:#536b5c}
+body.home-redesign .hero-bottomline{position:absolute;bottom:0;left:0;right:0;padding:17px max(calc((100vw - 1160px)/2),30px);display:flex;justify-content:space-between;border-top:1px solid #294b3e30;font-size:.58rem;letter-spacing:.16em;color:#64776a}
+body.home-redesign .hero-art{position:absolute;z-index:1;right:5%;top:5%;width:min(43vw,570px);height:550px;pointer-events:none}
+body.home-redesign .art-sun{position:absolute;width:330px;height:330px;border-radius:50%;right:7%;top:12%;background:#d8a477;box-shadow:0 0 0 26px #d8a47720,0 0 0 58px #d8a47714}
+body.home-redesign .art-orbit{position:absolute;border:1px solid #284c3d55;border-radius:50%;transform:rotate(-28deg)}
+body.home-redesign .orbit-one{width:470px;height:190px;right:-3%;top:25%}
+body.home-redesign .orbit-two{width:500px;height:270px;right:-7%;top:17%;transform:rotate(48deg)}
+body.home-redesign .art-ribbon{position:absolute;width:92px;height:360px;border:1px solid #fff9;border-radius:50%;transform:rotate(38deg);right:32%;top:9%}
+body.home-redesign .ribbon-b{transform:rotate(-38deg);right:32%;top:9%}
+body.home-redesign .art-stamp{position:absolute;right:20%;top:38%;width:108px;height:108px;border-radius:50%;background:#294b3e;color:#f6f3ec;display:grid;place-content:center;text-align:center;font-size:.65rem;line-height:1.2;letter-spacing:.2em;transform:rotate(12deg);box-shadow:0 12px 28px #294b3e30}
+body.home-redesign .art-caption{position:absolute;right:0;bottom:4%;font-family:Georgia,serif;font-style:italic;font-size:1.05rem;line-height:1.4;color:#486653;transform:rotate(-7deg)}
+body.home-redesign .art-spark{position:absolute;color:#a86f48;font-size:2rem}
+body.home-redesign .spark-one{top:10%;right:11%}body.home-redesign .spark-two{bottom:20%;left:12%;font-size:1.2rem}
+body.home-redesign .intro-strip{padding:90px 0;background:#f6f3ec}
+body.home-redesign .intro-grid{display:grid;grid-template-columns:.7fr 1.2fr 1fr;gap:45px;align-items:start}
+body.home-redesign .intro-label,body.home-redesign .section-top>span{font-size:.62rem;line-height:1.7;letter-spacing:.18em;font-weight:750;color:#a56d42}
+body.home-redesign .intro-grid h2{font-size:clamp(2.7rem,5vw,4.6rem);line-height:.98;letter-spacing:-.055em;margin:0;color:#254537}
+body.home-redesign .intro-grid>p{max-width:370px;color:#68776d;line-height:1.85;margin:8px 0 0}
+body.home-redesign .steps-section{padding:80px 0 105px;background:#e9eee7}
+body.home-redesign .section-top{display:flex;justify-content:space-between;align-items:center;gap:25px;margin-bottom:43px}
+body.home-redesign .section-top p{margin:0;color:#627368;font-family:Georgia,serif;font-style:italic;font-size:1.1rem}
+body.home-redesign .steps-new{display:grid;grid-template-columns:repeat(3,1fr);border-top:1px solid #cbd6cc;border-bottom:1px solid #cbd6cc}
+body.home-redesign .step-new{position:relative;padding:30px 36px 38px 0;min-height:270px}
+body.home-redesign .step-new+.step-new{padding-left:35px;border-left:1px solid #cbd6cc}
+body.home-redesign .step-number{font-size:.65rem;letter-spacing:.15em;color:#a56d42}
+body.home-redesign .step-symbol{font-family:Georgia,serif;font-size:2.4rem;color:#a56d42;margin:25px 0 18px}
+body.home-redesign .step-new h3,body.home-redesign .feature-list h3{font-family:Georgia,serif;font-size:1.55rem;font-weight:400;color:#254537;margin:0 0 12px}
+body.home-redesign .step-new p,body.home-redesign .feature-list p{font-size:.9rem;line-height:1.8;color:#66766b;margin:0;max-width:340px}
+body.home-redesign .find-section{padding:100px 0;background:#294b3e;color:#f6f3ec}
+body.home-redesign .find-new{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:10%}
+body.home-redesign .find-new .kicker{color:#d9aa7f}
+body.home-redesign .find-copy h2{font-size:clamp(3.4rem,6vw,5.5rem);line-height:.9;letter-spacing:-.06em;margin:28px 0;color:#f6f3ec}
+body.home-redesign .find-copy h2 em{color:#d9aa7f}
+body.home-redesign .find-copy>p{max-width:390px;color:#d0d9d1;line-height:1.8}
+body.home-redesign .find-aside{margin-top:45px;padding-top:16px;border-top:1px solid #ffffff35;max-width:390px;color:#d9aa7f;font-family:Georgia,serif;font-style:italic}
+body.home-redesign .finder-new{background:#f8f6ef;border:0;border-radius:3px;padding:34px;box-shadow:0 25px 70px #172e2540}
+body.home-redesign .finder-new>label{display:block;font-size:.62rem;font-weight:750;letter-spacing:.17em;color:#a56d42;margin-bottom:16px}
+body.home-redesign .finder-new .search{border:0;border-bottom:1px solid #cbd2c9;border-radius:0;background:transparent;padding:12px 0}
+body.home-redesign .finder-new .search input{background:transparent;border:0;box-shadow:none;font-size:1.15rem}
+body.home-redesign .finder-new .search svg{stroke:#54705e}
+body.home-redesign .finder-new #results{margin-top:20px;min-height:55px;color:#254537}
+body.home-redesign .finder-foot{margin-top:24px;padding-top:17px;border-top:1px solid #e3e3da;font-size:.72rem;line-height:1.6;color:#899187}
+body.home-redesign .feature-section{padding:100px 0;background:#f6f3ec}
+body.home-redesign .feature-grid{display:grid;grid-template-columns:1fr 1fr;gap:12%;align-items:start}
+body.home-redesign .feature-lead{position:relative;padding-top:12px}
+body.home-redesign .feature-asterisk{font-size:2rem;color:#b47c4e;margin-bottom:20px}
+body.home-redesign .feature-lead h2{font-size:clamp(2.8rem,5vw,4.6rem);line-height:.95;letter-spacing:-.06em;color:#254537;margin:0 0 22px}
+body.home-redesign .feature-lead>p{color:#68776d;line-height:1.8;max-width:340px}
+body.home-redesign .feature-list article{display:grid;grid-template-columns:42px 1fr;gap:20px;padding:22px 0;border-top:1px solid #dedfd6}
+body.home-redesign .feature-list article>span{font-size:.62rem;letter-spacing:.15em;color:#a56d42;padding-top:6px}
+body.home-redesign .feature-list h3{font-size:1.3rem;margin-bottom:6px}
+body.home-redesign .feature-list p{font-size:.83rem}
+body.home-redesign .closing-section{position:relative;overflow:hidden;text-align:center;padding:105px 0 70px;background:#e7d7c7;color:#294b3e}
+body.home-redesign .closing-mark{position:absolute;left:7%;top:8%;font-size:15rem;line-height:1;color:#fff8ef45}
+body.home-redesign .closing-inner{position:relative;z-index:1}
+body.home-redesign .closing-section .kicker{color:#986541;font-size:.65rem;letter-spacing:.2em}
+body.home-redesign .closing-section h2{font-size:clamp(3.8rem,7vw,6.5rem);line-height:.9;letter-spacing:-.065em;margin:24px 0}
+body.home-redesign .closing-section h2 em{color:#a56d42}
+body.home-redesign .closing-section p{max-width:460px;margin:0 auto 30px;color:#5e7064;line-height:1.8}
+body.home-redesign .closing-btn{background:#294b3e;border-color:#294b3e;border-radius:3px}
+body.home-redesign .closing-foot{margin-top:65px;font-size:.57rem;letter-spacing:.17em;color:#7d725f}
+body.home-redesign .closing-foot span{padding:0 12px;color:#a56d42}
+body.home-redesign .site{background:#f6f3ec;border-top:1px solid #e1ded5;padding:22px 0}
+body.home-redesign .site a{color:#52665a}
+body.home-redesign .res{border-bottom:1px solid #e1e4dc;color:#294b3e}
+body.home-redesign .res:hover{background:#eef1e9}
+@media(max-width:760px){
+body.home-redesign .nav .wrap{height:68px}body.home-redesign .nav .hide-s{display:none}
+body.home-redesign .hero-new{min-height:0;padding:62px 0 72px}body.home-redesign .hero-new::before{inset:48% 0 0 0;clip-path:polygon(0 8%,100% 0,100% 100%,0 100%)}
+body.home-redesign .hero-new .wrap{grid-template-columns:1fr;gap:0}body.home-redesign .hero-new h1{font-size:clamp(3.7rem,16vw,5.5rem)}body.home-redesign .hero-new p.lead{font-size:.98rem;max-width:32em}
+body.home-redesign .hero-side{display:none}body.home-redesign .hero-art{width:100%;height:280px;top:auto;right:0;bottom:15px;opacity:.8}
+body.home-redesign .art-sun{width:190px;height:190px;right:20%;top:15%}body.home-redesign .orbit-one{width:300px;height:120px;right:0;top:25%}body.home-redesign .orbit-two{width:300px;height:170px;right:0;top:15%}
+body.home-redesign .art-ribbon{height:210px;right:40%;top:5%}body.home-redesign .ribbon-b{right:40%;top:5%}body.home-redesign .art-stamp{width:76px;height:76px;font-size:.48rem;right:33%;top:35%}
+body.home-redesign .art-caption{font-size:.78rem;right:5%;bottom:0}body.home-redesign .hero-note{margin-top:26px;max-width:290px}body.home-redesign .hero-bottomline{padding:12px 22px;font-size:.48rem}
+body.home-redesign .intro-strip,body.home-redesign .feature-section{padding:65px 0}body.home-redesign .intro-grid{grid-template-columns:1fr;gap:20px}body.home-redesign .intro-grid h2{font-size:3.2rem}
+body.home-redesign .steps-section{padding:60px 0}body.home-redesign .section-top{align-items:flex-start;flex-direction:column;gap:8px}body.home-redesign .steps-new{grid-template-columns:1fr}
+body.home-redesign .step-new{min-height:0;padding:24px 0}body.home-redesign .step-new+.step-new{padding-left:0;border-left:0;border-top:1px solid #cbd6cc}body.home-redesign .step-symbol{margin:14px 0}
+body.home-redesign .find-section{padding:65px 0}body.home-redesign .find-new{grid-template-columns:1fr;gap:35px}body.home-redesign .find-copy h2{font-size:4rem}body.home-redesign .finder-new{padding:24px}
+body.home-redesign .feature-grid{grid-template-columns:1fr;gap:35px}body.home-redesign .feature-lead h2{font-size:3.4rem}body.home-redesign .closing-section{padding:75px 0 45px}body.home-redesign .closing-section h2{font-size:4.3rem}body.home-redesign .closing-foot{line-height:2.2;margin-top:42px}
+}
+
 """
 for _page_name in ("ADMIN_PAGE", "GUEST_PAGE", "LANDING_PAGE", "AUTH_PAGE", "NOTFOUND_PAGE"):
     globals()[_page_name] = globals()[_page_name].replace(
@@ -4160,119 +4253,6 @@ GUEST_PAGE = GUEST_PAGE.replace("</style></head>", FLOW_CSS + "</style></head>",
 AUTH_PAGE = _extend(AUTH_PAGE, VOUCHER_HTML, AUTH_FLOW_JS)
 ADMIN_PAGE = _extend(ADMIN_PAGE, DASH_HTML, DASH_JS + TOUR_JS)
 ADMIN_PAGE = ADMIN_PAGE.replace("</style></head>", TOUR_CSS + "</style></head>", 1)
-
-# ---------------------------------------------------------------------------
-# Experience upgrade: landing page and dashboard layout.
-# Presentation only. Existing elements are restyled or moved, never replaced,
-# so their IDs and event handlers keep working.
-# ---------------------------------------------------------------------------
-LANDING_UP_CSS = r"""
-body.lx .hero{margin:14px 14px 0;padding:76px 0 84px;border-radius:28px;color:#fbf7ec;overflow:hidden;
- background:radial-gradient(ellipse at 82% 20%,#2f6a55 0,transparent 55%),radial-gradient(ellipse at 0 110%,#5a3f45 0,transparent 50%),#102d24}
-body.lx .hero::before,body.lx .hero::after{display:none}
-body.lx .hero h1{color:#fbf7ec;font-size:clamp(2.6rem,6vw,4.9rem);text-wrap:balance}
-body.lx .hero h1 em{color:inherit;font-style:normal}
-body.lx .hero p.lead{color:#cfded6}
-body.lx .hero .kicker{display:none}
-body.lx .hero .btn{background:#eccb8b;color:#102d24;border:1px solid #eccb8b;border-radius:999px;padding:16px 28px;transition:transform .2s,box-shadow .2s}
-body.lx .hero .btn:hover{transform:translateY(-2px);box-shadow:0 12px 30px -10px #eccb8b}
-body.lx .hero .btn.alt{background:transparent;color:#fbf7ec;border-color:#ffffff55}
-body.lx .hero .trust,body.lx .hero .trust span{color:#cfded6}
-body.lx .mock{color:#20332c}
-body.lx .mock-card{border-radius:24px;box-shadow:0 40px 80px -30px #000b}
-body.lx .mock-card.back{background:#f1c9bd;border:0}
-body.lx .mock-items div{border-radius:14px;transition:opacity .5s,transform .5s,border-color .5s}
-body.lx .mock-items .done{opacity:.7;transform:translateX(-10px);border-color:#b0925d}
-body.lx .mock-bar i{transition:width .8s}
-body.lx .mock-pill{background:#fffefa;color:#102d24;border-radius:999px}
-body.lx .step{background:#fffefa;border:1px solid #e5e5dc;border-radius:20px;padding:28px;border-top:4px solid #b0925d}
-body.lx .feat{border-radius:18px}
-body.lx .band .box{background:#102d24;color:#fbf7ec;border-radius:28px}
-body.lx .band h2,body.lx .band p{color:inherit}
-body.lx .band .btn{background:#eccb8b;color:#102d24;border-radius:999px}
-@media(max-width:640px){body.lx .hero{margin:8px 8px 0;padding:44px 0 52px}}
-@media(prefers-reduced-motion:reduce){body.lx *{transition:none!important}}
-"""
-LANDING_UP_JS = r"""
-(function(){
- const rows=[...document.querySelectorAll('.mock-items div')],bar=document.querySelector('.mock-bar i'),
-  pill=document.querySelector('.mock-pill'),count=bar&&bar.parentNode.nextElementSibling;
- if(rows.length<3||!count||matchMedia('(prefers-reduced-motion:reduce)').matches)return;
- const who=['Naledi chose the casserole','Aunt Zanele chose the duvet set'];
- const price=rows.map(r=>r.querySelector('span').textContent);let n=0;
- setInterval(()=>{n=(n+1)%3;
-  rows.slice(0,2).forEach((r,i)=>{r.classList.toggle('done',i<n);r.querySelector('span').textContent=i<n?'Chosen':price[i]});
-  count.textContent=(3+n)+' of 8 gifts chosen';bar.style.width=(3+n)*12.5+'%';
-  pill.textContent=n?who[n-1]:'Sample registry';},2600);
-})();
-"""
-DASH_UP_CSS = r"""
-body.dx header{background:radial-gradient(ellipse at 85% 0,#2f6a55,transparent 60%),#102d24;color:#fbf7ec;border-radius:22px;padding:30px 24px 22px;margin:0 auto 22px;max-width:1000px}
-body.dx header #title,body.dx header #message{color:#fbf7ec;background:transparent;border:1px dashed #ffffff40;border-radius:12px}
-body.dx header #message::placeholder{color:#b9cdc3}
-body.dx header .meta-row,body.dx header .meta-row label{color:#d5e2dc}
-body.dx header input[type=date]{color-scheme:dark;background:#ffffff14;color:#fff;border-color:#ffffff40}
-body.dx header .ghost{background:#fbf7ec;color:#102d24}
-body.dx .onboard{max-width:1000px;margin:0 auto 22px;box-sizing:border-box;background:#fffefa;border:1px solid #e5e5dc;border-radius:18px;padding:20px}
-body.dx .onboard[hidden]{display:none}
-body.dx .onboard ul{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;list-style:none;padding:0;margin:14px 0 0;counter-reset:s}
-body.dx .onboard li{counter-increment:s;display:flex;gap:10px;align-items:center;padding:12px;border:1px solid #e5e5dc;border-radius:12px;cursor:pointer;text-decoration:none;margin:0}
-body.dx .onboard li::before{content:counter(s);flex:none;width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:#294f42;color:#fff;font-weight:700}
-body.dx .onboard li.ok{background:#edf0e9;opacity:.75}
-body.dx .onboard li.ok::before{content:"\2713";background:#b0925d}
-body.dx .onboard li:hover,body.dx .onboard li:focus-visible{border-color:#294f42}
-#panel-items #addhub{margin:0 0 30px}
-#addhub h2{margin:0 0 4px;font-size:1.6rem}
-#addhub>p{margin:0 0 14px;color:#5d6d65}
-#panel-items #addhub #add{margin:0;padding:14px;border:2px solid #294f42;border-radius:16px;box-shadow:0 18px 40px -26px #102d24}
-#panel-items #addhub #status{margin:8px 0}
-#addhub .ways{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:8px}
-#addhub .way{display:flex;flex-direction:column;gap:12px;background:#fffefa;border:1px solid #e5e5dc;border-radius:16px;padding:20px}
-#addhub .way h3{margin:0;font-size:1.05rem}
-#addhub .way p{margin:0;font-size:.88rem;line-height:1.6;color:#5d6d65}
-#addhub .way.star{background:#f8efdc;border-color:#d9bd83}
-#addhub #ext-open{margin-top:auto;background:#294f42;color:#fff;border:0;border-radius:999px;padding:12px 18px;font-weight:700}
-#panel-items #addhub .shopbar{display:flex;flex-wrap:wrap;gap:8px;margin:0;padding:0;border:0;background:none;justify-content:flex-start}
-#addhub .shop-head{width:100%;font-size:.8rem}
-#panel-items #addhub #shop-url{min-width:0;flex:1 1 130px}
-#panel-items #addhub .drophint{margin:0;padding:22px 14px;text-align:center;border:2px dashed #b8c4bb;border-radius:12px;flex:1}
-@media(max-width:820px){#addhub .ways,body.dx .onboard ul{grid-template-columns:1fr}}
-"""
-DASH_UP_JS = r"""
-(function(){
- const $=id=>document.getElementById(id),q=s=>document.querySelector(s);
- const make=(t,c,x)=>{const n=document.createElement(t);if(c)n.className=c;if(x)n.textContent=x;return n};
- const hub=make('section');hub.id='addhub';
- const ways=make('div','ways');
- const way=(title,text,node,cls)=>{const w=make('div','way'+(cls?' '+cls:''));w.append(make('h3','',title),make('p','',text),node);ways.appendChild(w)};
- hub.append(make('h2','','Add your gifts'),make('p','','Copy a product\u2019s web address from any shop, paste it below and press Add item.'),$('add'),$('status'));
- way('One-click adding','Best if you have many gifts. Install the extension on a computer (Chrome or Edge), then press Add to registry on any shop page.',$('ext-open'),'star');
- way('Find something to add','Open a shop, choose a product, then copy its link into the box above.',q('.shopbar'));
- const drop=q('.drophint');drop.textContent='Drop a product here, or copy part of a shop page and press Ctrl+V.';
- way('Drag or paste','On a computer, drag a product from another window onto this page.',drop);
- hub.appendChild(ways);$('panel-items').prepend(hub);
- $('empty').textContent='Your gifts will appear here. Paste a product link above to add the first one.';
- q('main').appendChild(q('.vcard'));
- const ob=q('.onboard'),go=[()=>{$('tab-items').click();$('url').focus()},()=>$('message').focus(),()=>$('copy').click()];
- const tabbable=()=>ob.querySelectorAll('li').forEach(li=>{li.tabIndex=0;li.setAttribute('role','button')});
- new MutationObserver(tabbable).observe(ob,{childList:true});tabbable();
- const act=e=>{const li=e.target.closest('li');if(li){e.preventDefault();go[[...li.parentNode.children].indexOf(li)]()}};
- ob.addEventListener('click',act);
- ob.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' ')act(e)});
-})();
-"""
-
-
-def _upgrade(page, cls, css, js):
-    page = page.replace("<body>", '<body class="%s">' % cls, 1)
-    page = page.replace("</style></head>", css + "</style></head>", 1)
-    return page.replace("</body></html>", "<script>" + js + "</script></body></html>", 1)
-
-
-LANDING_PAGE = _upgrade(LANDING_PAGE, "lx", LANDING_UP_CSS, LANDING_UP_JS).replace(
-    "Gifts for the life you&rsquo;re <em>building</em> together.",
-    "Every gift you wish for, on one beautiful list.")
-ADMIN_PAGE = _upgrade(ADMIN_PAGE, "dx", DASH_UP_CSS, DASH_UP_JS)
 
 # ---------------------------------------------------------------------------
 # Server
