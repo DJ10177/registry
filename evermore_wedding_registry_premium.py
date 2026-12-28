@@ -1151,7 +1151,7 @@ def _from_browser(page_html, link):
         + (" [" + dbg.group(1) + "]" if dbg else "")
 
 
-def add_item(rid, link, page_html=None, image_data=None):
+def add_item(rid, link, page_html=None, image_data=None, qty=1):
     link = link.strip()
     if not link.lower().startswith(("http://", "https://")):
         link = "https://" + link
@@ -1201,6 +1201,8 @@ def add_item(rid, link, page_html=None, image_data=None):
         "currency": currency,
         "image": saved_image,
         "bought": False,
+        "qty": clean_qty(qty),
+        "got": 0,
     }
     with LOCK:
         d = load_data()
@@ -1259,11 +1261,18 @@ def update_item(rid, item_id, fields):
         r = _reg(d, rid)
         for item in (r["items"] if r else []):
             if item["id"] == item_id:
-                if "bought" in fields:
-                    item["bought"] = bool(fields["bought"])
+                if "qty" in fields:
+                    done = got(item)  # read before qty changes
+                    item["qty"] = max(clean_qty(fields["qty"]), done)
+                    item["got"], item["bought"] = done, done >= item["qty"]
+                if "got" in fields or "bought" in fields:
+                    if "got" in fields:
+                        count = clean_qty(fields["got"]) if fields["got"] else 0
+                    else:
+                        count = need(item) if fields["bought"] else 0
+                    set_got(item, count)
                     item.pop("hold", None)
-                    if not item["bought"]:
-                        item.pop("bought_by", None)
+                    item.pop("holds", None)
                 if "title" in fields and str(fields["title"]).strip():
                     item["title"] = str(fields["title"]).strip()[:300]
                 if "price" in fields:
@@ -1331,9 +1340,54 @@ def is_direct(item):
     return any(host == s or host.endswith("." + s) for s in DIRECT_SHOPS)
 
 
-def held(item):
-    h = item.get("hold")
-    return bool(h and h.get("until", 0) > time.time())
+# QUANTITIES: "qty" is how many the couple need, "got" how many have been bought.
+# "bought" stays true only once all of them are. Older gifts have neither and count as one.
+MAX_QTY = 99
+
+
+def clean_qty(value):
+    try:
+        return min(MAX_QTY, max(1, int(value)))
+    except (TypeError, ValueError, OverflowError):
+        return 1
+
+
+def need(item):
+    return clean_qty(item.get("qty", 1))
+
+
+def got(item):
+    return min(need(item), int(item.get("got", need(item) if item.get("bought") else 0)))
+
+
+def left(item):
+    return need(item) - got(item)
+
+
+def set_got(item, count, name=""):
+    """Change how many are bought, keeping one buyer name ("" = marked by the couple) per unit."""
+    old = got(item)
+    names = item.get("buyers") or [item.get("bought_by", "")] * old
+    count = min(need(item), max(0, count))
+    names = (names[:old] + [name] * count)[:count]
+    item["buyers"], item["got"], item["bought"] = names, count, count >= need(item)
+    shown = ", ".join(dict.fromkeys(n for n in names if n))
+    if shown:
+        item["bought_by"] = shown
+    else:
+        item.pop("bought_by", None)
+
+
+def holds_on(item):
+    """Guests who are buying one of these on the shop's site right now."""
+    every = item.get("holds", []) + ([item["hold"]] if item.get("hold") else [])
+    return [h for h in every if h.get("until", 0) > time.time()]
+
+
+def held(item, token=""):
+    """True when other guests have reserved everything that is still needed."""
+    others = [h for h in holds_on(item) if h.get("token") != token]
+    return left(item) > 0 and len(others) >= left(item)
 
 
 def _public_reg(d, slug):
@@ -1361,21 +1415,22 @@ def guest_gift(action, body, ip):
         item = next((i for i in r["items"] if i["id"] == str(body.get("id", ""))), None) if r else None
         if item is None or is_direct(item):
             return {"error": "That gift could not be found."}
-        mine = bool(token) and (item.get("hold") or {}).get("token") == token
+        others = [h for h in holds_on(item) if not token or h.get("token") != token]
         if action == "release":
-            if mine:
-                item.pop("hold", None)
-                save_data(d)
+            item["holds"] = others
+            item.pop("hold", None)
+            save_data(d)
             return {"ok": True}
-        if item.get("bought"):
+        if not left(item):
             return {"error": "This gift has already been marked as bought."}
-        if held(item) and not mine:
+        if held(item, token):
             return {"error": "Another guest is buying this gift right now. Please choose a different one."}
         if not delivery_lines(r):
             return {"error": "The couple has not added a delivery address yet."}
         if action == "hold":
             token = token or secrets.token_urlsafe(16)
-            item["hold"] = {"token": token, "until": time.time() + HOLD_HOURS * 3600}
+            item["holds"] = others + [{"token": token, "until": time.time() + HOLD_HOURS * 3600}]
+            item.pop("hold", None)
             save_data(d)
             return {"ok": True, "token": token}
         name = str(body.get("name", "")).strip()[:80]
@@ -1387,19 +1442,25 @@ def guest_gift(action, body, ip):
         if body.get("address_ok") is not True:
             return {"error": "Please confirm you used the delivery address shown."}
         cur = item.get("currency", "")
-        cents = int(round((item.get("amount") or 0) * 100))
+        count = clean_qty(body.get("qty", 1))
+        spare = max(1, left(item) - len(others))
+        if count > spare:
+            return {"error": f"Only {spare} still needed. Please change the number."}
+        cents = int(round((item.get("amount") or 0) * 100)) * count
         shop = item.get("site") or urllib.parse.urlparse(item["url"]).hostname or "the shop"
         order_no = str(body.get("order_no", "")).strip()[:60]
         r["orders"].append({
             "ref": "WR-" + uuid.uuid4().hex[:6].upper(),
             "time": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
             "guest": name, "email": email, "message": str(body.get("message", "")).strip()[:300],
-            "items": [{"id": item["id"], "title": item["title"], "price": item.get("price", "")}],
+            "items": [{"id": item["id"], "title": item["title"] + (f" \u00d7 {count}" if count > 1 else ""),
+                       "price": item.get("price", ""), "qty": count}],
             "currency": cur, "total_cents": cents, "total": money(cents, cur),
             "payment": f"Paid at {shop}" + (f", order {order_no}" if order_no else ""),
             "status": "bought (confirmed by guest)",
         })
-        item["bought"], item["bought_by"] = True, name
+        set_got(item, got(item) + count, name)
+        item["holds"] = others if left(item) else []
         item.pop("hold", None)
         ref = r["orders"][-1]["ref"]
         save_data(d, [row for row in purchase_rows(r) if row[0] == ref])
@@ -1506,7 +1567,9 @@ def verify_prices(body, ip):
             return {"code": "price", "error": f'We can\u2019t confirm the current price of \u201c{item["title"]}\u201d, so it can\u2019t be paid for right now. Please remove it or try later.'}
     with LOCK:
         r = _public_reg(load_data(), str(body.get("slug", "")))
-    total = sum(int(round((i.get("amount") or 0) * 100)) for i in r["items"] if i["id"] in ids)
+    qtys = body.get("qty") if isinstance(body.get("qty"), dict) else {}
+    total = sum(int(round((i.get("amount") or 0) * 100)) * clean_qty(qtys.get(i["id"], 1))
+                for i in r["items"] if i["id"] in ids)
     if total != body.get("expect_cents"):
         return {"code": "price", "error": "A price has changed at the shop. Please check your new total before paying."}
     return None
@@ -1735,7 +1798,8 @@ def admin_view(ctx):
         totals[o["currency"]] = totals.get(o["currency"], 0) + o["total_cents"]
     return {
         "title": r["title"], "message": r["message"], "date": r["date"], "listed": r["listed"],
-        "items": [dict(i, direct=is_direct(i), held=held(i), hold=None) for i in r["items"]],
+        "items": [dict(i, direct=is_direct(i), held=bool(holds_on(i)), qty=need(i), got=got(i),
+                       hold=None, holds=None) for i in r["items"]],
         "orders": r["orders"], "email": ctx["email"], "delivery": r.get("delivery"),
         "vouchers": vouchers(r["orders"]), "tour": bool(r.get("tour")),
         "raised": " + ".join(money(c, cur) for cur, c in totals.items()) or "0",
@@ -1756,7 +1820,7 @@ def guest_view(slug):
             "id": i["id"], "title": i["title"], "site": i.get("site", ""), "url": i["url"],
             "price": i.get("price", ""), "amount": i.get("amount"), "currency": i.get("currency", ""),
             "price_ok": i.get("price_ok"), "has_image": bool(i.get("image")), "bought": bool(i.get("bought")),
-            "direct": is_direct(i), "held": held(i) and not i.get("bought"),
+            "direct": is_direct(i), "held": held(i), "qty": need(i), "got": got(i), "left": left(i),
             "voucher": (is_direct(i) and i.get("currency") == "R"
                         and spent.get(partner_of(i["url"]), 0) < VOUCHER_CAP),
             "available": not i.get("bought") and not held(i) and (not is_direct(i) or i.get("amount") is not None),
@@ -1820,6 +1884,10 @@ def checkout(body, ip):
         chosen = [by_id.get(i) for i in ids]
         if any(c is None or c.get("bought") or c.get("amount") is None for c in chosen):
             return {"error": "Sorry, one of these gifts is no longer available.", "code": "unavailable"}
+        qtys = body.get("qty") if isinstance(body.get("qty"), dict) else {}
+        counts = {c["id"]: clean_qty(qtys.get(c["id"], 1)) for c in chosen}
+        if any(counts[c["id"]] > left(c) for c in chosen):
+            return {"error": "Sorry, not that many are still needed.", "code": "unavailable"}
         currencies = {c.get("currency", "") for c in chosen}
         if len(currencies) > 1:
             return {"error": "Please pay for items in different currencies separately."}
@@ -1828,7 +1896,7 @@ def checkout(body, ip):
         if not delivery_lines(r):
             return {"error": "The couple has not added a delivery address yet."}
         currency = currencies.pop()
-        cents = sum(int(round(c["amount"] * 100)) for c in chosen)
+        cents = sum(int(round(c["amount"] * 100)) * counts[c["id"]] for c in chosen)
 
         payment = process_payment(card.get("number", ""), card.get("expiry", ""),
                                   card.get("cvc", ""), cents, currency)
@@ -1839,16 +1907,16 @@ def checkout(body, ip):
             "ref": "WR-" + uuid.uuid4().hex[:6].upper(),
             "time": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
             "guest": name, "email": email, "message": message,
-            "items": [{"id": c["id"], "title": c["title"], "price": c.get("price", ""),
-                       "shop": partner_of(c["url"]), "cents": int(round(c["amount"] * 100))} for c in chosen],
+            "items": [{"id": c["id"], "title": c["title"] + (f' \u00d7 {counts[c["id"]]}' if counts[c["id"]] > 1 else ""),
+                       "price": c.get("price", ""), "qty": counts[c["id"]], "shop": partner_of(c["url"]),
+                       "cents": int(round(c["amount"] * 100)) * counts[c["id"]]} for c in chosen],
             "currency": currency, "total_cents": cents, "total": money(cents, currency),
             "payment": f'{payment["brand"]} ending {payment["last4"]}',
             "status": "paid (test)", "direct": True,
             "deliver_to": ", ".join(v for _, v in delivery_lines(r)),
         }
         for c in chosen:
-            c["bought"] = True
-            c["bought_by"] = name
+            set_got(c, got(c) + counts[c["id"]], name)
         r["orders"].append(order)
         save_data(d, [row for row in purchase_rows(r) if row[0] == order["ref"]])
     return {"ok": True, "order": {k: order[k] for k in ("ref", "total", "items", "payment")}}
@@ -1936,7 +2004,7 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:.9r
 </style></head>
 <body><main>
 <div class="top">
-<a class="brandlink" href="/"><b>__BRAND__ <span>Registry admin</span></b></a>
+<a class="brandlink" href="/"><i aria-hidden="true">◆</i> <b>__BRAND__ <span>Registry admin</span></b></a>
 <div class="share"><span>Guest link</span><input id="glink" readonly aria-label="Guest link"><button class="ghost" id="copy" type="button">Copy</button></div>
 <div class="acct"><span id="who"></span><button class="ghost" id="logout" type="button">Log out</button></div>
 </div>
@@ -1962,7 +2030,7 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:.9r
 <ol class="steps">
 <li><b>Install our browser extension (once)</b><button class="primary" type="button" id="ext-open">Get the browser extension</button></li>
 <li><b>Visit ANY shop and open a product you love</b><span style="display:block;margin-bottom:8px">Items from the following shops get you a voucher when guests buy them through Evermore:</span><div class="shops">__SHOPS__</div></li>
-<li><b>Press “Add this item to registry” on the shop's page</b><span>The button appears at the bottom right, and the gift is on your list when you come back to this page.</span></li>
+<li><b>Press “Add this item to registry” on the shop's page</b><span>The button appears at the bottom right, and the gift is on your list when you come back to this page. Then set how many you need.</span></li>
 </ol>
 </div>
 <div class="way">
@@ -1970,6 +2038,7 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:.9r
 <p>Works on any device. Copy the product page's address and paste it here.</p>
 <form id="add">
 <input class="field" id="url" type="text" inputmode="url" autocomplete="off" placeholder="Paste a product link" aria-label="Product link" required>
+<label class="howmany">How many?<input id="qty" type="number" min="1" max="99" value="1" inputmode="numeric"></label>
 <button class="primary" id="go" type="submit">Add gift</button>
 </form>
 <div id="status" role="status"></div>
@@ -2024,6 +2093,7 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:.9r
 <dialog id="edit"><form class="dlg" id="edit-form" method="dialog">
 <h2>Edit item</h2>
 <label for="e-name">Name</label><input class="field" id="e-name" maxlength="300" required>
+<label for="e-qty">How many do you need?</label><input class="field" id="e-qty" type="number" min="1" max="99" inputmode="numeric">
 <label for="e-price">Price</label><input class="field" id="e-price" maxlength="40" placeholder="R1 299">
 <div style="font-size:.8rem;color:var(--muted);margin-top:6px">Include the currency, for example R1 299 or $49.99. Guests can only buy items that have a price.</div>
 <div class="row" style="margin-top:18px"><button class="ghost" type="button" id="e-cancel">Cancel</button><button class="primary" type="submit">Save</button></div>
@@ -2046,7 +2116,7 @@ function render(){
   if(document.activeElement!==$('title'))$('title').value=state.title;
   if(document.activeElement!==$('message'))$('message').value=state.message;
   $('glink').value=state.guest_url;$('listed').checked=!!state.listed;$('who').textContent=state.email||'';if(document.activeElement!==$('wdate'))$('wdate').value=state.date||'';var pv=document.getElementById('preview');if(pv)pv.href=state.guest_url;
-  const total=state.items.length,gifted=state.items.filter(i=>i.bought).length;
+  const total=state.items.reduce((s,i)=>s+i.qty,0),gifted=state.items.reduce((s,i)=>s+i.got,0);
   $('s-items').textContent=total;$('s-gifted').textContent=gifted;$('s-raised').textContent=state.raised;
   $('empty').hidden=total>0;
   const grid=$('grid');grid.textContent='';
@@ -2058,20 +2128,26 @@ function render(){
     const name=el('a','name',it.title);name.href=it.url;name.target='_blank';name.rel='noopener';name.style.color='inherit';
     body.appendChild(name);
     if(it.site)body.appendChild(el('div','site',it.site));
-    if(it.price)body.appendChild(el('div','price',it.price));
+    if(it.price)body.appendChild(el('div','price',it.price+(it.qty>1?' each':'')));
+    const step=el('div','qstep');
+    const qb=(label,to,off,aria)=>{const x=el('button','',label);x.type='button';x.disabled=off;x.setAttribute('aria-label',aria+': '+it.title);x.onclick=async()=>{await api('/api/update',{id:it.id,qty:to});load()};return x};
+    step.append(el('span','','Need'),qb('\u2212',it.qty-1,it.qty<=Math.max(1,it.got),'Need one fewer'),el('b','',it.qty),qb('+',it.qty+1,it.qty>=99,'Need one more'));
+    if(it.qty>1)step.appendChild(el('small','',it.got+' gifted'));
+    body.appendChild(step);
     if(it.price_ok&&!it.bought)body.appendChild(el('div','site','Price checked '+new Date(it.price_ok*1000).toLocaleDateString('en-ZA',{day:'numeric',month:'short'})));
     if(it.price_issue&&!it.bought){const w=el('div','pissue',it.price_issue);w.style.cssText='font-size:.8rem;color:var(--error)';body.appendChild(w)}
     if(it.held&&!it.bought)body.appendChild(el('div','site','A guest is buying this now'));
     if(it.direct&&it.amount==null&&!it.bought)body.appendChild(el('div','warn','Add a price so guests can buy this'));
     if(it.bought)body.appendChild(el('div','badge',it.bought_by?'Gifted by '+it.bought_by:'Gifted'));
     const actions=el('div','actions');
-    const b1=el('button','',it.bought?'Mark as available':'Mark as gifted');
-    b1.onclick=async()=>{await api('/api/update',{id:it.id,bought:!it.bought});load()};
+    const mark=(label,to)=>{const x=el('button','',label);x.onclick=async()=>{await api('/api/update',{id:it.id,got:to});load()};actions.appendChild(x)};
+    if(!it.bought)mark(it.qty>1?'Mark 1 gifted':'Mark as gifted',it.got+1);
+    if(it.got)mark(it.qty>1?'Undo 1':'Mark as available',it.got-1);
     const b2=el('button','','Edit');
-    b2.onclick=()=>{editing=it;$('e-name').value=it.title;$('e-price').value=it.price||'';$('edit').showModal()};
+    b2.onclick=()=>{editing=it;$('e-name').value=it.title;$('e-qty').value=it.qty;$('e-qty').min=Math.max(1,it.got);$('e-price').value=it.price||'';$('edit').showModal()};
     const b3=el('button','','Remove');
     b3.onclick=async()=>{if(!confirm('Remove "'+it.title+'" from the registry?'))return;await api('/api/remove',{id:it.id});load()};
-    actions.append(b1,b2,b3);body.appendChild(actions);card.append(pic,body);grid.appendChild(card);
+    actions.append(b2,b3);body.appendChild(actions);card.append(pic,body);grid.appendChild(card);
   }
   const box=$('orders');box.textContent='';
   $('no-orders').hidden=state.orders.length>0;
@@ -2104,15 +2180,15 @@ $('add').addEventListener('submit',async ev=>{
   if(!/^https?:\/\//i.test(link))link='https://'+link;
   $('go').disabled=true;setStatus('Adding item\u2026');
   try{
-    const d=await addItem(link);
+    const d=await addItem(link,$('qty').value);
     if(d.error)throw new Error(d.error);
-    $('url').value='';setStatus('');await load();
+    $('url').value='';$('qty').value=1;setStatus('');await load();
   }catch(err){setStatus(err.message||'Something went wrong.',true)}
   finally{$('go').disabled=false}
 });
 
 $('edit-form').addEventListener('submit',async()=>{
-  await api('/api/update',{id:editing.id,title:$('e-name').value,price:$('e-price').value});load();
+  await api('/api/update',{id:editing.id,title:$('e-name').value,price:$('e-price').value,qty:$('e-qty').value});load();
 });
 $('e-cancel').onclick=()=>$('edit').close();
 
@@ -2311,9 +2387,9 @@ function gatherViaExt(url){
     window.postMessage({wrRequest:'gather',id:id,url:url},location.origin);
   });
 }
-async function addItem(url){
+async function addItem(url,qty){
   const g=await gatherViaExt(url);
-  return api('/api/add',g?{url:url,html:g.html||undefined,image_data:g.image_data||undefined}:{url:url});
+  return api('/api/add',g?{url:url,qty:qty,html:g.html||undefined,image_data:g.image_data||undefined}:{url:url,qty:qty});
 }
 function refreshExt(){
   const ok=extInstalled();
@@ -2415,6 +2491,7 @@ __FAV__
 <a class="primary" id="b-shop" target="_blank" rel="noopener"></a></li>
 <li id="b-step3"><b>Come back and mark it as bought</b>
 <form id="b-form" novalidate>
+<div id="b-qtybox"><label for="b-qty">How many did you buy?</label><input class="field" id="b-qty" type="number" min="1" value="1" inputmode="numeric"></div>
 <label for="b-name">Your name</label><input class="field" id="b-name" maxlength="80" autocomplete="name">
 <label for="b-email">Email</label><input class="field" id="b-email" type="email" maxlength="120" autocomplete="email">
 <label for="b-order">Shop order number (optional)</label><input class="field" id="b-order" maxlength="60">
@@ -2504,10 +2581,15 @@ function vbadge(){
 }
 const VNOTE='The couple receive a 5% voucher when this gift is bought here.';
 const byId=id=>data.items.find(i=>i.id===id);
+let qtys={};
+try{qtys=JSON.parse(localStorage.getItem('wr_qty_'+SLUG)||'{}')}catch(e){}
+const howMany=it=>Math.min(Math.max(1,qtys[it.id]||1),it.left||1);
+function setQty(id,n){qtys[id]=n;try{localStorage.setItem('wr_qty_'+SLUG,JSON.stringify(qtys))}catch(e){}renderCart();renderBar()}
+const needText=it=>it.got+' of '+it.qty+' bought';
 function cartInfo(){
   const items=cart.map(byId).filter(Boolean);
   const curs=[...new Set(items.map(i=>i.currency))];
-  const cents=items.reduce((s,i)=>s+Math.round(i.amount*100),0);
+  const cents=items.reduce((s,i)=>s+Math.round(i.amount*100)*howMany(i),0);
   return {items,mixed:curs.length>1,cur:curs[0]||'',sum:cents/100};
 }
 
@@ -2543,6 +2625,7 @@ function card(it){
   const nm=el('button','name',it.title);nm.type='button';nm.onclick=()=>openQV(it.id);
   gb.append(nm,el('div','price',it.amount!=null?it.price:'Price not set'));
   if(it.price_ok&&!it.bought)gb.appendChild(el('small','checked','Price checked '+new Date(it.price_ok*1000).toLocaleDateString('en-ZA',{day:'numeric',month:'short'})));
+  if(it.qty>1&&!it.bought)gb.appendChild(el('small','checked',needText(it)+' \u00b7 '+it.left+' still needed'));
   if(it.voucher&&!it.bought)gb.appendChild(el('small','vnote',VNOTE));
   if(!it.bought&&(it.available||holds[it.id])){
     const bb=el('button','buynow',holds[it.id]?'Mark as bought':'Buy now');bb.type='button';
@@ -2558,9 +2641,10 @@ function render(){
   $('message').textContent=data.message;
   $('when').textContent=data.date?new Date(data.date+'T00:00:00').toLocaleDateString(undefined,{day:'numeric',month:'long',year:'numeric'}):'';
   const total=data.items.length,gone=data.items.filter(i=>i.bought).length;
+  const units=data.items.reduce((s,i)=>s+i.qty,0),taken=data.items.reduce((s,i)=>s+i.got,0);
   $('progress').hidden=total===0;
-  $('fill').style.width=total?(gone/total*100)+'%':'0';
-  $('ptext').textContent=gone+' of '+total+' gifts chosen';
+  $('fill').style.width=units?(taken/units*100)+'%':'0';
+  $('ptext').textContent=taken+' of '+units+' gifts chosen';
   $('toolbar').hidden=total===0;
   $('c-all').textContent=total||'';$('c-open').textContent=total-gone||'';$('c-gone').textContent=gone||'';
   for(const b of $('chips').children)b.setAttribute('aria-pressed',b.dataset.f===filter);
@@ -2601,6 +2685,7 @@ function fillQV(){
   d.appendChild(el('h2','',it.title));
   d.appendChild(el('div','qv-price',it.amount!=null?it.price:'Price not set'));
   if(it.direct)m.appendChild(vbadge());
+  if(it.qty>1&&!it.bought)d.appendChild(el('p','qv-note',needText(it)+'. Choose how many to buy in your cart.'));
   if(it.voucher&&!it.bought)d.appendChild(el('p','vnote',VNOTE));
   if(it.site){const a=el('a','qv-shop','View at '+it.site+' \u2197');a.href=it.url;a.target='_blank';a.rel='noopener';d.appendChild(a)}
   const inCart=cart.includes(it.id);
@@ -2622,7 +2707,7 @@ function setStep(n){
 function showView(name){for(const v of ['cart','pay','done'])$('v-'+v).hidden=v!==name}
 function showPane(p){pane=p;$('p-details').hidden=p!=='details';$('p-card').hidden=p!=='card';setStep(p==='details'?1:2)}
 function renderBar(){
-  const c=cartInfo(),n=c.items.length;
+  const c=cartInfo(),n=c.items.reduce((s,i)=>s+howMany(i),0);
   $('ccount').hidden=n===0;$('ccount').textContent=n;
   const b=$('cartbar');b.hidden=n===0||$('dlg').open||$('qv').open;
   b.textContent='';
@@ -2642,6 +2727,12 @@ function renderCart(){
     const rm=el('button','rm','\u00d7');rm.type='button';rm.setAttribute('aria-label','Remove '+it.title);
     rm.onclick=()=>{toggle(it.id)};
     if(it.voucher)t.appendChild(el('small','vnote','The couple receive a 5% voucher for this gift.'));
+    if(it.left>1){
+      const s=el('div','qstep'),n=howMany(it);
+      const b=(label,to,off,aria)=>{const x=el('button','',label);x.type='button';x.disabled=off;x.setAttribute('aria-label',aria);x.onclick=()=>setQty(it.id,to);return x};
+      s.append(b('\u2212',n-1,n<=1,'One fewer'),el('b','',n+' of '+it.left),b('+',n+1,n>=it.left,'One more'));
+      t.appendChild(s);
+    }
     row.append(t,rm);box.appendChild(row);
   }
   $('ctotal').textContent=c.mixed?'\u2014':money(c.sum,c.cur);
@@ -2706,7 +2797,7 @@ $('v-pay').addEventListener('submit',async ev=>{
   $('pay').disabled=true;$('perr').className='';$('perr').textContent='Processing payment\u2026';
   try{
     const r=await fetch('/api/guest/checkout',{method:'POST',headers:{'X-Registry':'1','Content-Type':'application/json'},body:JSON.stringify({
-      slug:SLUG,ids:c.items.map(i=>i.id),expect_cents:Math.round(c.sum*100),name:$('g-name').value,email:$('g-email').value,message:$('g-msg').value,
+      slug:SLUG,ids:c.items.map(i=>i.id),qty:Object.fromEntries(c.items.map(i=>[i.id,howMany(i)])),expect_cents:Math.round(c.sum*100),name:$('g-name').value,email:$('g-email').value,message:$('g-msg').value,
       card:{number:num,expiry:$('c-exp').value,cvc:$('c-cvc').value}})});
     const d=await r.json();
     if(d.error){
@@ -2715,7 +2806,7 @@ $('v-pay').addEventListener('submit',async ev=>{
       if(d.code==='unavailable'){await load();renderCart();showView('cart');setStep(0)}
       return;
     }
-    cart=[];saveCart();
+    cart=[];saveCart();qtys={};try{localStorage.removeItem('wr_qty_'+SLUG)}catch(e){}
     $('dmsg').textContent='Your payment of '+d.order.total+' was received (test payment). The couple will see your gift and message.';
     const ul=$('dlist');ul.textContent='';
     for(const i of d.order.items)ul.appendChild(el('li','',i.title));
@@ -2743,6 +2834,7 @@ async function openBuy(id){
   $('b-title').textContent=it.title;
   $('b-sub').textContent=(it.price?it.price+'. ':'')+'You buy this at '+shopName(it)+' in three steps.';
   $('b-flow').hidden=false;$('b-err').textContent='';$('b-ok').checked=false;
+  $('b-qtybox').hidden=!(it.left>1);$('b-qty').max=it.left;$('b-qty').value=1;
   $('b-shop').textContent='Go to '+shopName(it);$('b-shop').href=it.url;
   $('b-release').hidden=!holds[id];$('b-addr').textContent='Loading address…';
   $('b-shop').hidden=$('b-all').hidden=$('b-done').hidden=true;
@@ -2782,10 +2874,10 @@ $('b-release').onclick=()=>release(buyId);
 $('b-form').onsubmit=async e=>{
   e.preventDefault();$('b-done').disabled=true;
   try{
-    const d=await post('bought',{id:buyId,token:holds[buyId],name:$('b-name').value,email:$('b-email').value,order_no:$('b-order').value,message:$('b-msg').value,address_ok:$('b-ok').checked});
+    const d=await post('bought',{id:buyId,token:holds[buyId],qty:$('b-qty').value,name:$('b-name').value,email:$('b-email').value,order_no:$('b-order').value,message:$('b-msg').value,address_ok:$('b-ok').checked});
     if(d.error){$('b-err').textContent=d.error;return}
     delete holds[buyId];saveHolds();
-    $('b-title').textContent='Thank you!';$('b-sub').textContent='It’s marked as bought, so nobody else will buy it. The couple can see your gift and message.';
+    $('b-title').textContent='Thank you!';$('b-sub').textContent='It’s marked as bought. The couple can see your gift and message.';
     $('b-flow').hidden=true;await load();
   }catch(err){$('b-err').textContent='Something went wrong. Please try again.'}
   finally{$('b-done').disabled=false}
@@ -4083,6 +4175,67 @@ LANDING_PAGE = LANDING_PAGE.replace("__LSHOPS__", "".join(
     f'<img src="https://www.google.com/s2/favicons?domain={host}&amp;sz=128" alt="" onerror="this.remove()"></span>{name}</a>'
     for name, host in VOUCHER_PARTNERS)).replace("__BRAND__", BRAND).replace("</style></head>", LAND_STYLE + "</style></head>", 1)
 
+DASH_FUN = r"""
+.brandlink i{font-style:normal;color:var(--brass);font-size:.8rem}
+header{position:relative;text-align:center;margin:22px 0 20px;padding:48px 100px;border-radius:40px;background:radial-gradient(circle at 10% 20%,#ffe1d3,transparent 45%),radial-gradient(circle at 90% 15%,#e8defa,transparent 45%),radial-gradient(circle at 70% 100%,#fff0bd,transparent 50%),radial-gradient(circle at 20% 100%,#d9eddf,transparent 50%),#fff}
+header::before,header::after{position:absolute;top:44px;display:grid;place-items:center;width:66px;height:66px;border-radius:22px;background:#fff;box-shadow:var(--shadow-lg);font-size:2rem;rotate:-9deg;animation:bob 5s ease-in-out infinite}
+header::before{content:"🎁";left:28px}
+header::after{content:"💍";right:28px;rotate:9deg;animation-delay:-2s}
+@keyframes bob{50%{translate:0 -10px}}
+#title,#message{text-align:center;margin:0 auto}
+#title{font-weight:600;letter-spacing:-.03em}
+.meta-row{justify-content:center;margin-top:18px}
+.tabs{background:#fff;border:1px solid var(--line)}
+.tab[aria-selected=true]{background:var(--accent);color:var(--accent-text)}
+.stats{gap:8px}
+.stats span{padding:8px 16px;border-radius:999px;background:#ffe4d8;color:var(--text)}
+.stats span:nth-child(2){background:#eae2fb}
+.stats span:nth-child(3){background:#dcefe1}
+.addbox{background:#fff;border:0;border-radius:40px;box-shadow:var(--shadow-lg);padding:30px 24px 24px;text-align:center}
+.addbox h2{font-size:clamp(2rem,4vw,2.6rem);letter-spacing:-.025em;font-weight:600}
+.addbox h2::after{content:" 🎁"}
+.lede{margin-bottom:20px}
+.way{border-radius:32px;background:#ffe4d8;box-shadow:none;padding:26px 22px;text-align:left}
+.way+.way{background:#eae2fb;margin-top:14px}
+.way h3{font-size:1.45rem;text-align:center}
+.way>p{text-align:center;color:var(--text)}
+.steps li>span{color:var(--text)}
+.steps li::before{background:#fff}
+.shop{flex-direction:column;justify-content:center;gap:8px;padding:18px 8px;border:0;border-radius:24px;background:#fff;text-align:center;transition:transform .2s}
+.shop:hover{background:#fff;transform:translateY(-5px) rotate(-2deg)}
+.shop-logo{width:56px;height:56px;border-radius:16px;background:#fff3cc;font-size:1.5rem}
+#ext-open,#go{border-radius:999px}
+#add{border:0;border-radius:22px;padding:8px;align-items:center}
+.howmany{display:flex;align-items:center;gap:8px;margin:0;padding:0 8px;border-left:1px solid var(--line);white-space:nowrap;font-size:.86rem;color:var(--muted)}
+.howmany input{width:64px;padding:8px;text-align:center}
+.qstep{display:flex;align-items:center;gap:8px;margin:8px 0;font-size:.84rem}
+.qstep button{width:30px;height:30px;padding:0;border:0;border-radius:50%;background:#eae2fb;font-size:1.1rem;line-height:1;color:var(--text)}
+.qstep button:disabled{opacity:.35}
+.qstep b{min-width:1.6em;text-align:center;font-size:1rem}
+.qstep small{margin-left:auto;padding:3px 10px;border-radius:999px;background:#dcefe1}
+.card{border-radius:26px;overflow:hidden}
+.card .actions{flex-wrap:wrap}
+.empty::before{content:"🛍️";display:block;font-size:3rem;margin-bottom:6px}
+.order{border-radius:26px}
+.vcard{background:#ffd86b;color:#2b2410;border:0;border-radius:40px;padding:32px 24px;box-shadow:var(--shadow-lg);text-align:center}
+.vcard h3{font-size:clamp(1.8rem,3.5vw,2.4rem);margin:0 0 6px}
+.vcard h3::after{content:" 🎉"}
+.vcard p,.vcard small{color:#2b2410}
+.vrows>div{background:#fff;border-radius:24px;padding:18px}
+.vrows b{font-size:2rem}
+dialog:not(#tour){border-radius:28px}
+@media(max-width:860px){header{padding:36px 14px}header::before,header::after{display:none}}
+@media(max-width:680px){
+  .addbox,.vcard{border-radius:28px;padding:22px 12px}
+  .way{border-radius:22px;padding:20px 14px}
+  .shop{flex-direction:row;justify-content:flex-start;text-align:left;padding:12px}
+  .howmany{border:0;justify-content:center}
+}
+"""
+ADMIN_PAGE = ADMIN_PAGE.replace("</style></head>", DASH_FUN + "</style></head>", 1)
+# the guest cart reuses the quantity buttons
+GUEST_PAGE = GUEST_PAGE.replace("</style></head>", ".qstep{display:flex;align-items:center;gap:8px;margin-top:6px}.qstep button{width:30px;height:30px;padding:0;border-radius:50%}.qstep button:disabled{opacity:.35}\n</style></head>", 1)
+
 # ---------------------------------------------------------------------------
 # Server
 # ---------------------------------------------------------------------------
@@ -5068,7 +5221,7 @@ class Handler(BaseHTTPRequestHandler):
             ph, img = data.get("html"), data.get("image_data")
             self._json(add_item(rid, str(data.get("url", "")),
                                 ph if isinstance(ph, str) else None,
-                                img if isinstance(img, str) else None))
+                                img if isinstance(img, str) else None, data.get("qty", 1)))
         elif path == "/api/preview":
             ph = data.get("html")
             self._json(preview_only(rid, str(data.get("url", "")), ph if isinstance(ph, str) else None))
