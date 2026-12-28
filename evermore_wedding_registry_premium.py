@@ -2489,7 +2489,9 @@ __FAV__
 <div id="b-addr"></div><button class="ghost big" type="button" id="b-all">Copy the whole address</button>
 <button class="primary big" type="button" id="b-next">Next</button></section>
 <section data-s="2"><h3>Now buy the gift at the shop</h3>
-<ol class="todo"><li>Press the big button below. The shop opens in a new page.</li><li>Put the gift in your basket.</li><li>When asked for a delivery address, use the one from step 1.</li><li>Pay the shop, then <b>come back to this page</b>.</li></ol>
+<ol class="todo"><li>Press the shop's button below. The shop opens in a new page.</li><li>Put the gift in your basket.</li><li>When asked for a delivery address, use the one from step 1.</li><li>Pay the shop.</li></ol>
+<div class="next3"><strong>Paying is not the last step</strong>
+<p><b>Step 3:</b> come back to this page and press <b>“Yes, I bought it”</b>. This stops someone else buying the same gift.</p></div>
 <a class="primary big" id="b-shop" target="_blank" rel="noopener"></a>
 <button class="ghost big" type="button" data-go="1">Show the address again</button></section>
 <section data-s="3"><h3>Did you finish buying the gift?</h3>
@@ -3426,8 +3428,7 @@ __FAV__
 <div class="l-voucher">
 <div>
 <h2 id="v-title"><b>5%</b> back in vouchers</h2>
-<p>Up to <strong>R2 250</strong> across three shops.</p>
-<small>5% of gifts guests buy through __BRAND__, on up to R15 000 per shop (R750 each).</small>
+<small>5% of gifts guests buy through __BRAND__, on up to R15 000 per shop.</small>
 </div>
 <div class="l-shops">__LSHOPS__</div>
 </div></section>
@@ -4055,6 +4056,9 @@ GUEST_PAGE = GUEST_PAGE.replace("</style></head>", FLOW_CSS + """
 #buy .chk input{width:26px;height:26px;flex:none}
 #buy ol.todo{padding-left:1.3em}#buy ol.todo li{margin:8px 0}
 #buy [hidden]{display:none!important}
+#buy .next3{border:3px solid currentColor;border-radius:14px;padding:12px 16px;margin:16px 0 4px}
+#buy .next3 strong{font-size:1.25rem}
+#buy .next3 p{margin:6px 0 0}
 """ + "</style></head>", 1)
 AUTH_PAGE = _extend(AUTH_PAGE, VOUCHER_HTML, AUTH_FLOW_JS)
 ADMIN_PAGE = _extend(ADMIN_PAGE, DASH_HTML, DASH_JS + TOUR_JS)
