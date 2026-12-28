@@ -4207,80 +4207,87 @@ LANDING_UP_JS = r"""
 })();
 """
 DASH_UP_CSS = r"""
-body.dx main{max-width:1240px;display:grid;grid-template-columns:300px minmax(0,1fr);column-gap:28px;align-items:start}
-body.dx main>.top{grid-column:1/-1}
-body.dx .side,body.dx .work{display:flex;flex-direction:column;gap:14px;min-width:0}
-body.dx header{margin:0;padding:22px 18px;border-radius:18px;background:#102d24;color:#fbf7ec;text-align:left}
-body.dx header #title{font-size:1.6rem;text-align:left;width:100%;box-sizing:border-box;color:#fbf7ec;background:transparent;border:1px solid transparent;padding:4px 6px}
-body.dx header #message{width:100%;box-sizing:border-box;text-align:left;color:#fbf7ec;background:#ffffff12;border:0;border-radius:10px;padding:10px}
-body.dx header #title:hover,body.dx header #title:focus{border-color:#ffffff55;border-radius:8px}
-body.dx header #message::placeholder{color:#b9cdc3}
-body.dx header .meta-row{flex-direction:column;align-items:flex-start;gap:10px;margin-top:12px;color:#d5e2dc}
-body.dx header .meta-row label{color:#d5e2dc}
-body.dx header input[type=date]{color-scheme:dark;background:#ffffff14;color:#fff;border-color:#ffffff40}
-body.dx header .ghost{background:#fbf7ec;color:#102d24;padding:6px 12px}
-body.dx .onboard{margin:0;padding:16px;background:#fffefa;border:1px solid #e5e5dc;border-radius:16px}
-body.dx .onboard[hidden]{display:none}
-body.dx .onboard ul{display:flex;flex-direction:column;gap:2px;list-style:none;padding:0;margin:10px 0 0;counter-reset:s}
-body.dx .onboard li{counter-increment:s;display:flex;gap:10px;align-items:center;padding:8px 4px;margin:0;border-radius:8px;cursor:pointer;text-decoration:none;font-size:.86rem}
-body.dx .onboard li::before{content:counter(s);flex:none;width:24px;height:24px;border-radius:50%;display:grid;place-items:center;background:#294f42;color:#fff;font-size:.75rem}
-body.dx .onboard li.ok{opacity:.6}
-body.dx .onboard li.ok::before{content:"\2713";background:#b0925d}
-body.dx .onboard li:hover{background:#edf0e9}
-body.dx .stats{display:grid;grid-template-columns:repeat(3,1fr);gap:0;margin:0;background:#fffefa;border:1px solid #e5e5dc;border-radius:16px}
-body.dx .stats .stat{border:0;box-shadow:none;background:none;padding:12px 6px;text-align:center;min-width:0}
-body.dx .stats .stat b{font-size:1.15rem;overflow-wrap:anywhere}
-body.dx .stats .stat span{font-size:.68rem}
-body.dx .vcard{margin:0;padding:16px}
-body.dx .tabs{margin:0;align-self:flex-start}
-body.dx #panel-items,body.dx #panel-orders{margin:0;max-width:none}
-body.dx #panel-items #add{display:flex;flex-wrap:nowrap;align-items:center;gap:6px;max-width:none;margin:0;padding:8px;border:2px solid #294f42;border-radius:16px;background:#fffefa}
-body.dx #panel-items #add .field{flex:1;min-width:0}
-body.dx #panel-items #add button{white-space:nowrap;flex:none}
-body.dx #panel-items #status{margin:6px 0}
-body.dx .extbar{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;background:#f8efdc;border:1px solid #e2c98f;border-radius:14px;padding:12px 16px;font-size:.88rem}
-body.dx #ext-open{background:#102d24;color:#fff;border:0;border-radius:999px;padding:9px 16px;font-weight:700;white-space:nowrap}
-body.dx #panel-items .shopbar{display:flex;flex-wrap:wrap;justify-content:flex-start;gap:8px;max-width:none;margin:12px 0 0;padding:14px;border:1px solid #e5e5dc;border-radius:14px;background:#fffefa}
-body.dx .shopbar .shop-head{display:none}
-body.dx .shopbar .shops{display:flex;flex-wrap:wrap;gap:6px;width:100%;margin:0 0 4px}
-body.dx .shopbar .shop{flex-direction:row;gap:7px;padding:5px 12px 5px 6px;border-radius:999px;font-size:.8rem;min-height:0}
-body.dx .shopbar .shop-logo{width:22px;height:22px;border-radius:50%;font-size:.7rem}
-body.dx .shopbar .shop-logo img{padding:2px}
-body.dx .shopbar .vbadge{position:static;padding:1px 5px}
-body.dx .shopbar #shop-url{flex:1;min-width:0}
-body.dx #panel-items .drophint{max-width:none;margin:8px 0 18px;padding:0;border:0;background:none;text-align:left;font-size:.8rem}
-body.dx #panel-items .grid{grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:14px}
-body.dx main>.side>header{padding:20px 16px}
-body.dx main>.side>header #title{font-size:1.55rem!important;margin:0 0 8px}
-body.dx main>.side .stats{display:flex;flex-direction:column;padding:4px 14px}
-body.dx main>.side .stats .stat{display:flex;flex-direction:row-reverse;justify-content:space-between;align-items:center;padding:9px 0;text-align:left;border:0}
-body.dx main>.side .stats .stat b{margin:0}
-body.dx main>.side .stats .stat span{font-size:.82rem}
-body.dx main>.side>header{padding:20px 16px!important}
-body.dx main>.side>.stats,body.dx main>.side>.onboard,body.dx main>.side>.vcard{width:100%!important;max-width:none!important;margin:0!important;box-sizing:border-box}
-body.dx main>.work>.tabs{margin:0!important;align-self:flex-start!important}
-@media(max-width:860px){body.dx main{display:block}body.dx .side,body.dx .work{margin-bottom:18px}}
-@media(max-width:860px){body.dx main{display:flex!important;flex-direction:column;align-items:stretch;width:100%!important;box-sizing:border-box}
- body.dx .work>*,body.dx #panel-items>*{min-width:0;max-width:100%!important;box-sizing:border-box}body.dx main>.side{display:contents}
- body.dx main>.top{order:-2}body.dx main>.side>header{order:-1}body.dx main>.side>:not(header){order:1;margin-bottom:12px!important}
- body.dx main>*,body.dx main>.side>*{width:100%!important;max-width:100%!important;min-width:0;box-sizing:border-box}}
-@media(max-width:520px){body.dx #panel-items #add{flex-wrap:wrap}body.dx #panel-items #add .field{flex-basis:100%}body.dx #panel-items #add button{flex:1}
- body.dx .shopbar .shops{flex-wrap:nowrap;overflow-x:auto}body.dx .shopbar .shop{flex:none}}
+body.dx{background:#fff!important}
+body.dx:has(#panel-items) main{max-width:920px!important;margin:0 auto;padding-left:20px;padding-right:20px}
+body.dx:has(#panel-items) .top{background:#fffffff2;border-bottom:1px solid #eee;box-shadow:none}
+body.dx:has(#panel-items) .top .ghost,body.dx:has(#panel-items) .top input{border-color:transparent;background:#f4f5f2}
+body.dx:has(#panel-items) main>header{text-align:center;padding:26px 0 18px;margin:0;background:none}
+body.dx:has(#panel-items) header #title{width:100%;text-align:center;font-size:clamp(2rem,6vw,3.2rem);border:0;background:none;padding:0;color:#102d24}
+body.dx:has(#panel-items) header #message{width:100%;max-width:520px;text-align:center;border:0;background:none;resize:none;color:#718078;box-shadow:none}
+body.dx:has(#panel-items) header .meta-row{justify-content:center;margin-top:4px;gap:18px;font-size:.82rem}
+body.dx:has(#panel-items) header input[type=date]{border:0;background:#f4f5f2}
+body.dx:has(#panel-items) header .meta-row .ghost{border:0;background:none;padding:4px 0;text-decoration:underline;text-underline-offset:4px;color:#294f42}
+body.dx:has(#panel-items) .onboard{max-width:none;margin:0;padding:12px 0;border:0;border-top:1px solid #eee;border-radius:0;box-shadow:none;background:none}
+body.dx:has(#panel-items) .onboard[hidden]{display:none}
+body.dx:has(#panel-items) .onboard>b,body.dx:has(#panel-items) .onboard>span{display:none}
+body.dx:has(#panel-items) .onboard ul{display:flex;flex-wrap:wrap;justify-content:center;gap:8px 28px;list-style:none;margin:0;padding:0;counter-reset:s}
+body.dx:has(#panel-items) .onboard li{counter-increment:s;display:flex;align-items:center;gap:8px;margin:0;font-size:.84rem;cursor:pointer;text-decoration:none}
+body.dx:has(#panel-items) .onboard li::before{content:counter(s);width:22px;height:22px;border-radius:50%;display:grid;place-items:center;border:1px solid #294f42;font-size:.72rem}
+body.dx:has(#panel-items) .onboard li.ok{color:#9aa59f}
+body.dx:has(#panel-items) .onboard li.ok::before{content:"\2713";background:#294f42;color:#fff}
+body.dx:has(#panel-items) main>.stats{display:flex;justify-content:center;gap:48px;max-width:none;margin:0 0 26px;padding:14px 0;border-block:1px solid #eee}
+body.dx:has(#panel-items) main>.stats .stat{border:0;background:none;box-shadow:none;padding:0;text-align:center}
+body.dx:has(#panel-items) main>.stats .stat b{font-size:1.4rem}
+body.dx:has(#panel-items) main>.stats .stat span{display:block;font-size:.74rem}
+body.dx:has(#panel-items) main>.tabs{max-width:none;width:max-content;margin:0 auto 18px}
+body.dx:has(#panel-items) #panel-items,body.dx:has(#panel-items) #panel-orders{max-width:none;margin:0}
+body.dx:has(#panel-items) #panel-items #add{display:flex;align-items:center;gap:4px;max-width:none;margin:0;padding:6px;border:1px solid #dfe3dd;border-radius:999px;background:#fff;box-shadow:0 14px 40px -24px #102d2466}
+body.dx:has(#panel-items) #panel-items #add:focus-within{border-color:#294f42}
+body.dx:has(#panel-items) #panel-items #add .field{flex:1;min-width:0;border:0;box-shadow:none;background:none;padding-left:18px}
+body.dx:has(#panel-items) #add button{border-radius:999px;white-space:nowrap;border:0}
+body.dx:has(#panel-items) #panel-items #status{text-align:center;margin:8px 0}
+body.dx:has(#panel-items) .quick{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:18px;margin:6px 4px 0}
+body.dx:has(#panel-items) #panel-items .shopbar{display:flex;align-items:center;flex-wrap:wrap;gap:14px;margin:0;padding:0;border:0;background:none;max-width:none}
+body.dx:has(#panel-items) .shopbar .shops{display:flex;gap:10px;width:auto;margin:0}
+body.dx:has(#panel-items) .shopbar .shop{width:46px;height:46px;padding:0;border-radius:50%;border:1px solid #e3e6e1;justify-content:center;font-size:0;gap:0;min-height:0;background:#fff;transition:transform .15s}
+body.dx:has(#panel-items) .shopbar .shop:hover{transform:translateY(-2px);border-color:#294f42}
+body.dx:has(#panel-items) .shopbar .shop-logo{width:30px;height:30px;border-radius:50%;font-size:.95rem}
+body.dx:has(#panel-items) .shopbar .vbadge{display:none}
+body.dx:has(#panel-items) .bubble-v{position:relative;background:#f8efdc;color:#5c4715;border-radius:999px;padding:8px 14px;font-size:.8rem;font-weight:600}
+body.dx:has(#panel-items) .bubble-v::before{content:"";position:absolute;left:-5px;top:calc(50% - 5px);width:10px;height:10px;background:inherit;transform:rotate(45deg)}
+body.dx:has(#panel-items) #ext-open{border:0;background:none;color:#294f42;font-weight:700;font-size:.84rem;text-decoration:underline;text-underline-offset:4px;padding:8px 0}
+body.dx:has(#panel-items) #panel-items .drophint{margin:14px 0 26px;padding:0;border:0;background:none;text-align:center;font-size:.76rem;max-width:none}
+body.dx:has(#panel-items) #panel-items .grid{grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:28px 18px}
+body.dx:has(#panel-items) #panel-items .card{border:0;box-shadow:none;background:none}
+body.dx:has(#panel-items) #panel-items .pic{border-radius:16px;aspect-ratio:1;background:#f4f5f2;overflow:hidden}
+body.dx:has(#panel-items) #panel-items .body{padding:10px 2px}
+body.dx:has(#panel-items) #panel-items .card button{border:0;background:none;padding:4px 10px 4px 0;font-size:.78rem;color:#718078}
+body.dx:has(#panel-items) #panel-items .card button:hover{color:#102d24;text-decoration:underline}
+body.dx:has(#panel-items) main>.vcard{margin:36px 0 0;padding:16px 0;border:0;border-top:1px solid #eee;border-radius:0;box-shadow:none;background:none;text-align:center}
+body.dx:has(#panel-items) .top{justify-content:center}
+body.dx:has(#panel-items) main>header,body.dx:has(#panel-items) header #title,body.dx:has(#panel-items) header #message{text-align:center!important;margin-left:auto!important;margin-right:auto!important;display:block}
+body.dx:has(#panel-items) main>.onboard{background:none!important;border-width:1px 0 0!important}
+body.dx:has(#panel-items) .onboard li{border:0!important;background:none!important;padding:0!important}
+body.dx:has(#panel-items) main>.stats .stat{background:none!important;border:0!important}
+body.dx:has(#panel-items) #panel-items .quick{flex-direction:column;justify-content:center;gap:10px;margin-top:22px}
+body.dx:has(#panel-items) #panel-items .shopbar{flex-direction:column;justify-content:center;gap:12px}
+body.dx:has(#panel-items) .shopbar .shops{flex-wrap:wrap;justify-content:center}
+body.dx:has(#panel-items) .shopbar .shop{width:auto;height:44px;border-radius:999px;padding:0 16px 0 8px;gap:8px;font-size:.84rem;flex-direction:row}
+body.dx:has(#panel-items) .bubble-v{order:-1}
+body.dx:has(#panel-items) .bubble-v::before{left:calc(50% - 5px);top:auto;bottom:-4px}
+@media(max-width:560px){body.dx:has(#panel-items) main>.stats{gap:22px}body.dx:has(#panel-items) .quick{justify-content:center}
+ body.dx:has(#panel-items) #panel-items .grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:20px 12px}
+ body.dx:has(#panel-items) #add button{padding:9px 12px}body.dx:has(#panel-items) #panel-items #add .field{padding-left:10px}}
+body.dx:has(#panel-items) main>.stats .stat::before,body.dx:has(#panel-items) main>.stats .stat::after{display:none}
+body.dx:has(#panel-items) main>.tabs{margin:0 auto 18px!important}
+body.dx:has(#panel-items) .top{max-width:none;column-gap:14px}
+@media(max-width:560px){body.dx:has(#panel-items) #panel-items #add{flex-wrap:wrap;border-radius:22px}body.dx:has(#panel-items) #panel-items #add .field{flex-basis:100%}body.dx:has(#panel-items) #panel-items #add button{flex:1}}
 """
 DASH_UP_JS = r"""
 (function(){
  const $=id=>document.getElementById(id),q=s=>document.querySelector(s);
  const make=(t,c,x)=>{const n=document.createElement(t);if(c)n.className=c;if(x)n.textContent=x;return n};
- const main=q('main'),side=make('aside','side'),work=make('div','work'),ob=q('.onboard');
- side.append(q('header'),ob,q('.stats'),q('.vcard'));
- work.append(q('.tabs'),$('panel-items'),$('panel-orders'));
- main.append(side,work);
- const bar=make('div','extbar');bar.append(make('span','','Add gifts straight from any shop page, with one click.'),$('ext-open'));
- const drop=q('.drophint');drop.textContent='On a computer you can also drag a product onto this page, or copy part of a shop page and press Ctrl+V.';
- $('panel-items').prepend($('add'),$('status'),bar,q('.shopbar'),drop);
- $('url').placeholder='Paste a product link to add a gift';
- $('shop-url').placeholder='Another shop? Paste its website';
- $('empty').textContent='No gifts yet. Paste a product link above, or pick a shop to start browsing.';
+ const ob=q('.onboard'),shopbar=q('.shopbar');
+ q('main').appendChild(q('.vcard'));
+ $('shop-url').remove();$('shop-open').remove();
+ shopbar.querySelectorAll('.shop-head').forEach(n=>n.remove());
+ shopbar.querySelectorAll('.shop').forEach(a=>{const name=a.textContent.replace('5%','').trim();a.title=name;a.setAttribute('aria-label',name)});
+ shopbar.appendChild(make('span','bubble-v','You will earn vouchers at these shops'));
+ const quick=make('div','quick');quick.append(shopbar,$('ext-open'));
+ const drop=q('.drophint');drop.textContent='You can also drag a product onto this page, or copy part of a shop page and press Ctrl+V.';
+ $('panel-items').prepend($('add'),$('status'),quick,drop);
+ $('url').placeholder='Paste a product link';
+ $('empty').textContent='No gifts yet. Paste a product link above to add your first one.';
  const go=[()=>{$('tab-items').click();$('url').focus()},()=>$('message').focus(),()=>$('copy').click()];
  const tabbable=()=>ob.querySelectorAll('li').forEach(li=>{li.tabIndex=0;li.setAttribute('role','button')});
  new MutationObserver(tabbable).observe(ob,{childList:true});tabbable();
@@ -4301,6 +4308,12 @@ LANDING_PAGE = _upgrade(LANDING_PAGE, "lx", LANDING_UP_CSS, LANDING_UP_JS).repla
     "Gifts for the life you&rsquo;re <em>building</em> together.",
     "Every gift you wish for, on one beautiful list.")
 ADMIN_PAGE = _upgrade(ADMIN_PAGE, "dx", DASH_UP_CSS, DASH_UP_JS)
+# Dashboard shows only the shops that earn a voucher.
+ADMIN_PAGE = ADMIN_PAGE.replace(shop_tiles(), "".join(
+    t for t in re.findall(r'<a class="shop".*?</a>', shop_tiles(), re.S) if "vbadge" in t))
+ADMIN_PAGE = ADMIN_PAGE.replace(
+    "Press a shop to open it, find a product, then copy its link back here. For a shop that is not listed, use the “Another shop” box underneath.",
+    "You will earn vouchers at these shops. Press one to open it, find a product, then copy its link back here.")
 
 # ---------------------------------------------------------------------------
 # Server
