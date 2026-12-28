@@ -57,13 +57,14 @@ def _arg(name, default):
     return default
 
 
-BRAND = "Evermore"
-# >>> FILL IN: where gifts go when a couple chooses Evermore delivery (one line per part).
+BRAND = "WishAnywhere"
+# >>> FILL IN: where gifts go when a couple chooses WishAnywhere delivery (one line per part).
 # Example: "12 Example Road\nSandton\nJohannesburg\nGauteng\n2196". The option stays off while empty.
 EVERMORE_ADDRESS = os.environ.get("WR_DELIVERY_ADDRESS", "")
 EVERMORE_PHONE = os.environ.get("WR_DELIVERY_PHONE", "")
 VOUCHER_PARTNERS = (("Superbalist", "superbalist.com"), ("Incredible Connection", "incredible.co.za"),
-                    ("Dial a Bed", "dialabed.co.za"))
+                    ("Dial a Bed", "dialabed.co.za"),
+                    ("Hirsch's", "hirschs.co.za"), ("Leroy Merlin", "leroymerlin.co.za"), ("Kloppers", "kloppers.co.za"))
 DIRECT_SHOPS = tuple(host for _, host in VOUCHER_PARTNERS)  # guests pay on this site; every other shop: they buy at the shop
 PRICE_HOURS = 24  # re-check each unbought gift's price this often
 PRICE_JUMP = 0.4  # a bigger change than this is flagged for the couple, not applied
@@ -2029,7 +2030,7 @@ details summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:.9r
 <p>No copying or pasting. Works in Chrome or Edge on a computer.</p>
 <ol class="steps">
 <li><b>Install our browser extension (once)</b><button class="primary" type="button" id="ext-open">Get the browser extension</button></li>
-<li><b>Visit ANY shop and open a product you love</b><span style="display:block;margin-bottom:8px">Items from the following shops get you a voucher when guests buy them through Evermore:</span><div class="shops">__SHOPS__</div></li>
+<li><b>Visit ANY shop and open a product you love</b><span style="display:block;margin-bottom:8px">Items from the following shops get you a voucher when guests buy them through WishAnywhere:</span><div class="shops">__SHOPS__</div></li>
 <li><b>Press “Add this item to registry” on the shop's page</b><span>The button appears at the bottom right, and the gift is on your list when you come back to this page. Then set how many you need.</span></li>
 </ol>
 </div>
@@ -2482,25 +2483,33 @@ __FAV__
 <button class="close" id="b-x" type="button" aria-label="Close">&times;</button>
 <h2 id="b-title"></h2><p id="b-sub"></p>
 <div id="b-flow">
-<ol class="how">
-<li><b>Copy the delivery address</b>
-<p>The shop will ask where to send it. Use this address, not your own.</p>
-<div id="b-addr"></div><button class="ghost" type="button" id="b-all">Copy whole address</button></li>
-<li><b>Buy it at the shop</b>
-<p>It opens in a new tab. We keep the gift for you for 24 hours.</p>
-<a class="primary" id="b-shop" target="_blank" rel="noopener"></a></li>
-<li id="b-step3"><b>Come back and mark it as bought</b>
+<p class="stepno" id="b-stepno" aria-live="polite"></p><div class="bar" aria-hidden="true"><i id="b-bar"></i></div>
+<section data-s="1"><h3>First, keep this delivery address</h3>
+<p>The shop will ask where to send the gift. Use <b>this</b> address, not your own. You can also write it down.</p>
+<div id="b-addr"></div><button class="ghost big" type="button" id="b-all">Copy the whole address</button>
+<button class="primary big" type="button" id="b-next">Next</button></section>
+<section data-s="2"><h3>Now buy the gift at the shop</h3>
+<ol class="todo"><li>Press the big button below. The shop opens in a new page.</li><li>Put the gift in your basket.</li><li>When asked for a delivery address, use the one from step 1.</li><li>Pay the shop, then <b>come back to this page</b>.</li></ol>
+<a class="primary big" id="b-shop" target="_blank" rel="noopener"></a>
+<button class="ghost big" type="button" data-go="1">Show the address again</button></section>
+<section data-s="3"><h3>Did you finish buying the gift?</h3>
+<p>Please tell us, so that nobody else buys the same one.</p>
+<button class="primary big" type="button" data-go="4">Yes, I bought it</button>
+<button class="ghost big" type="button" data-go="2">Not yet, take me back</button>
+<button class="ghost big" type="button" id="b-release">No, I won’t be buying it</button></section>
+<section data-s="4"><h3>Tell the couple it’s from you</h3>
 <form id="b-form" novalidate>
 <div id="b-qtybox"><label for="b-qty">How many did you buy?</label><input class="field" id="b-qty" type="number" min="1" value="1" inputmode="numeric"></div>
 <label for="b-name">Your name</label><input class="field" id="b-name" maxlength="80" autocomplete="name">
-<label for="b-email">Email</label><input class="field" id="b-email" type="email" maxlength="120" autocomplete="email">
-<label for="b-order">Shop order number (optional)</label><input class="field" id="b-order" maxlength="60">
-<label for="b-msg">Message to the couple (optional)</label><textarea class="field" id="b-msg" rows="2" maxlength="300"></textarea>
-<label class="chk"><input type="checkbox" id="b-ok"> I had it delivered to the address above</label>
-<div class="error" id="b-err" role="alert"></div>
-<button class="primary" type="submit" id="b-done">Mark as bought</button>
-<button class="ghost" type="button" id="b-release">I didn’t buy it</button>
-</form></li></ol></div>
+<label for="b-email">Your email address</label><input class="field" id="b-email" type="email" maxlength="120" autocomplete="email">
+<label for="b-msg">Message to the couple (you may leave this empty)</label><textarea class="field" id="b-msg" rows="2" maxlength="300"></textarea>
+<label for="b-order">Shop order number (you may leave this empty)</label><input class="field" id="b-order" maxlength="60">
+<label class="chk"><input type="checkbox" id="b-ok"> Tick here: I sent it to the address shown in step 1</label>
+<button class="primary big" type="submit" id="b-done">Send to the couple</button>
+<button class="ghost big" type="button" data-go="3">Go back</button>
+</form></section>
+<div class="error" id="b-err" role="alert"></div></div>
+<button class="primary big" type="button" id="b-close" hidden>Close</button>
 </div></dialog>
 
 <dialog id="qv" aria-label="Gift details"><div class="qv">
@@ -2828,39 +2837,48 @@ async function copy(text,btn){
     const t=el('textarea');t.value=text;$('buy').appendChild(t);t.select();document.execCommand('copy');t.remove()}
   const was=btn.textContent;btn.textContent='Copied ✓';setTimeout(()=>btn.textContent=was,1400);
 }
+function buyStep(n){
+  const shown=Math.min(n,3);
+  for(const x of document.querySelectorAll('#b-flow section'))x.hidden=Number(x.dataset.s)!==n;
+  $('b-stepno').textContent='Step '+shown+' of 3';$('b-bar').style.width=(shown/3*100)+'%';
+  $('b-err').textContent='';$('buy').scrollTop=0;
+}
+for(const b of document.querySelectorAll('#buy [data-go]'))b.onclick=()=>buyStep(Number(b.dataset.go));
+$('b-next').onclick=()=>buyStep(2);
+$('b-close').onclick=()=>$('buy').close();
 async function openBuy(id){
   const it=byId(id);if(!it)return;buyId=id;
   if($('qv').open)$('qv').close();
   $('b-title').textContent=it.title;
-  $('b-sub').textContent=(it.price?it.price+'. ':'')+'You buy this at '+shopName(it)+' in three steps.';
-  $('b-flow').hidden=false;$('b-err').textContent='';$('b-ok').checked=false;
+  $('b-sub').textContent=(it.price?it.price+'. ':'')+'You pay for this on the '+shopName(it)+' website, not here. We will guide you.';
+  $('b-flow').hidden=false;$('b-close').hidden=true;buyStep(holds[id]?3:1);$('b-err').textContent='';$('b-ok').checked=false;
   $('b-qtybox').hidden=!(it.left>1);$('b-qty').max=it.left;$('b-qty').value=1;
-  $('b-shop').textContent='Go to '+shopName(it);$('b-shop').href=it.url;
+  $('b-shop').textContent='Open '+shopName(it);$('b-shop').href=it.url;
   $('b-release').hidden=!holds[id];$('b-addr').textContent='Loading address…';
-  $('b-shop').hidden=$('b-all').hidden=$('b-done').hidden=true;
+  $('b-shop').hidden=$('b-all').hidden=$('b-done').hidden=$('b-next').hidden=true;
   if(!$('buy').open)$('buy').showModal();
   let d;try{d=await (await fetch('/api/guest/delivery?slug='+encodeURIComponent(SLUG))).json()}catch(e){d={error:'Could not load the address. Close this and try again.'}}
   lines=d.lines||[];$('b-addr').textContent=d.error||'';
-  $('b-shop').hidden=$('b-all').hidden=$('b-done').hidden=!lines.length;
+  $('b-shop').hidden=$('b-all').hidden=$('b-done').hidden=$('b-next').hidden=!lines.length;
   for(const [label,value] of lines){
     const row=el('div','aline'),t=el('div');t.append(el('small','',label),el('span','',value));
     const b=el('button','ghost','Copy');b.type='button';b.setAttribute('aria-label','Copy '+label);b.onclick=()=>copy(value,b);
     row.append(t,b);$('b-addr').appendChild(row);
   }
-  if(holds[id])$('b-step3').scrollIntoView({block:'nearest'});
 }
 $('b-all').onclick=()=>copy(lines.map(l=>l[1]).join('\n'),$('b-all'));
 let wentShop=false,leftPage=false;
 function backFromShop(){
   if(document.hidden||!wentShop||!leftPage||!holds[buyId])return;
   wentShop=leftPage=false;
-  if($('buy').open)$('buy').close();  /* closing shows the bubble */
+  if($('buy').open)buyStep(3);
   else paintPending();
 }
 $('b-shop').onclick=async e=>{
   const id=buyId;wentShop=true;leftPage=false;
+  setTimeout(()=>buyStep(3),400);
   const d=await post('hold',{id,token:holds[id]});
-  if(d.error){wentShop=false;$('b-err').textContent=d.error;await load();return}
+  if(d.error){wentShop=false;setTimeout(()=>{buyStep(2);$('b-err').textContent=d.error},450);await load();return}
   holds[id]=d.token;saveHolds();$('b-release').hidden=false;await load();backFromShop();
 };
 async function release(id){
@@ -2878,7 +2896,7 @@ $('b-form').onsubmit=async e=>{
     if(d.error){$('b-err').textContent=d.error;return}
     delete holds[buyId];saveHolds();
     $('b-title').textContent='Thank you!';$('b-sub').textContent='It’s marked as bought. The couple can see your gift and message.';
-    $('b-flow').hidden=true;await load();
+    $('b-flow').hidden=true;$('b-close').hidden=false;await load();
   }catch(err){$('b-err').textContent='Something went wrong. Please try again.'}
   finally{$('b-done').disabled=false}
 };
@@ -2889,10 +2907,10 @@ function paintPending(){
   const ids=Object.keys(holds),box=$('pending');box.hidden=!ids.length;box.textContent='';
   if(!ids.length)return;
   const id=holds[buyId]?buyId:ids[0];  /* ask about the gift just visited */
-  const b=el('button','primary','Mark as bought');b.type='button';b.onclick=()=>openBuy(id);
-  const no=el('button','ghost','I didn’t buy it');no.type='button';no.onclick=()=>release(id);
+  const b=el('button','primary','Yes, I bought it');b.type='button';b.onclick=async()=>{await openBuy(id);buyStep(4)};
+  const no=el('button','ghost','No, I didn’t');no.type='button';no.onclick=()=>release(id);
   const acts=el('div','acts');acts.append(b,no);
-  box.append(el('span','','Did you buy “'+byId(id).title+'”?'),acts);
+  box.append(el('span','','Did you finish buying “'+byId(id).title+'”?'),acts);
 }
 document.addEventListener('visibilitychange',()=>{
   if(document.hidden){if(wentShop)leftPage=true}
@@ -3394,7 +3412,7 @@ __FAV__
 
 <main>
 <section class="l-hero">
-<div class="l-stickers" aria-hidden="true"><i>🎁</i><i>🥂</i><i>🛏️</i><i>💐</i><i>☕</i><i>💍</i></div>
+<div class="l-stickers" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
 <div class="wrap">
 <h1>Say &ldquo;I do&rdquo; to gifts you&rsquo;ll <span>love</span></h1>
 <p>Any shop. One link. No double toasters.</p>
@@ -3407,7 +3425,7 @@ __FAV__
 <section class="wrap" aria-labelledby="v-title">
 <div class="l-voucher">
 <div>
-<h2 id="v-title"><b>5%</b> back in vouchers 🎉</h2>
+<h2 id="v-title"><b>5%</b> back in vouchers</h2>
 <p>Up to <strong>R2 250</strong> across three shops.</p>
 <small>5% of gifts guests buy through __BRAND__, on up to R15 000 per shop (R750 each).</small>
 </div>
@@ -3417,22 +3435,22 @@ __FAV__
 <section class="l-how wrap" id="how">
 <h2>Easy as 1, 2, 3</h2>
 <ol>
-<li><i aria-hidden="true">🛍️</i><h3>Pick</h3><p>Add gifts from any shop.</p></li>
-<li><i aria-hidden="true">💌</i><h3>Share</h3><p>Send guests one link.</p></li>
-<li><i aria-hidden="true">🥳</i><h3>Celebrate</h3><p>Gifts and messages roll in.</p></li>
+<li><i class="si si-bag" aria-hidden="true"></i><h3>Pick</h3><p>Add gifts from any shop.</p></li>
+<li><i class="si si-mail" aria-hidden="true"></i><h3>Share</h3><p>Send guests one link.</p></li>
+<li><i class="si si-heart" aria-hidden="true"></i><h3>Celebrate</h3><p>Gifts and messages roll in.</p></li>
 </ol>
-<ul class="l-chips"><li>✨ Free to set up</li><li>🙌 Guests need no account</li><li>✅ No duplicate gifts</li><li>📱 Great on phones</li></ul>
+<ul class="l-chips"><li>Free to set up</li><li>Guests need no account</li><li>No duplicate gifts</li><li>Great on phones</li></ul>
 </section>
 
 <section class="l-find" id="find"><div class="wrap">
-<h2>Find a couple 🔎</h2>
+<h2>Find a couple</h2>
 <div class="finder">
 <div class="search"><svg viewBox="0 0 24 24" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg><input id="q" type="search" placeholder="Type their names" aria-label="Search for a registry" autocomplete="off"></div>
 <div id="results" role="status"><div class="res-note">Type at least two letters to search.</div></div>
 </div></div></section>
 
 <section class="wrap"><div class="l-band">
-<h2>Ready to start? 💕</h2>
+<h2>Ready to start?</h2>
 <a class="btn" href="/signup">Create your registry</a>
 </div></section>
 </main>
@@ -3580,7 +3598,7 @@ for _n in ("ADMIN_PAGE", "GUEST_PAGE", "LANDING_PAGE", "AUTH_PAGE", "NOTFOUND_PA
     globals()[_n] = globals()[_n].replace("__BRAND__", BRAND).replace("__FAV__", _FAV)
 
 
-# Premium Evermore presentation layer. This deliberately changes CSS only.
+# Premium WishAnywhere presentation layer. This deliberately changes CSS only.
 PREMIUM_CSS = r"""
 /* -----------------------------------------------------------------------
    EVERMORE PREMIUM VISUAL SYSTEM
@@ -3905,7 +3923,7 @@ window.mkDelivery=function(box,value){
 """
 VOUCHER_HTML = """<dialog id="voucher" aria-labelledby="v-h"><div class="bx">
 <p class="vbig">5% back</p><h2 id="v-h">Earn shop vouchers</h2>
-<p>Add gifts from Superbalist, Incredible Connection or Dial a Bed. Each shop gives you a voucher worth 5% of the gifts guests buy from it through __BRAND__, on up to R15 000 of gifts per shop (up to R750 each).</p>
+<p>Add gifts from Superbalist, Incredible Connection, Dial a Bed, Hirsch’s, Leroy Merlin or Kloppers. Each shop gives you a voucher worth 5% of the gifts guests buy from it through __BRAND__, on up to R15 000 of gifts per shop (up to R750 each).</p>
 <button class="primary" type="button" onclick="this.closest('dialog').close()">Start my registry</button>
 </div></dialog>"""
 AUTH_FLOW_JS = r"""
@@ -4022,7 +4040,22 @@ def _extend(page, html_part, js):
                         + "<script>" + js + "</script></body></html>", 1)
 
 
-GUEST_PAGE = GUEST_PAGE.replace("</style></head>", FLOW_CSS + "</style></head>", 1)
+GUEST_PAGE = GUEST_PAGE.replace("</style></head>", FLOW_CSS + """
+#buy .bx{font-size:1.15rem;line-height:1.55}
+#buy h2{font-size:1.4rem}
+#buy .stepno{font-weight:700;margin:14px 0 4px}
+#buy .bar{height:10px;border-radius:9px;background:var(--wash);overflow:hidden}
+#buy .bar i{display:block;height:100%;background:var(--text)}
+#buy h3{font-size:1.5rem;line-height:1.3;margin:18px 0 8px}
+#buy .big{display:block;box-sizing:border-box;width:100%;min-height:60px;margin:12px 0 0;font-size:1.2rem;font-weight:700;text-align:center}
+#buy a.big{line-height:36px}
+#buy .aline span{font-size:1.25rem;font-weight:700}
+#buy .aline small{font-size:.95rem}
+#buy label,#buy .field{font-size:1.15rem}
+#buy .chk input{width:26px;height:26px;flex:none}
+#buy ol.todo{padding-left:1.3em}#buy ol.todo li{margin:8px 0}
+#buy [hidden]{display:none!important}
+""" + "</style></head>", 1)
 AUTH_PAGE = _extend(AUTH_PAGE, VOUCHER_HTML, AUTH_FLOW_JS)
 ADMIN_PAGE = _extend(ADMIN_PAGE, DASH_HTML, DASH_JS + TOUR_JS)
 ADMIN_PAGE = ADMIN_PAGE.replace("</style></head>", TOUR_CSS + "</style></head>", 1)
@@ -4169,6 +4202,15 @@ LAND_STYLE = r"""
   .l-how ol{grid-template-columns:1fr}
   .l-band{margin-left:14px;margin-right:14px}
 }
+.l-stickers i:nth-child(1){background:#fff url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%2024%2024%27%20fill%3D%27%232f2a3a%27%3E%3Cpath%20d%3D%27M3%207h5.2C6%205.5%206.5%202.5%209%202.5c1.6%200%202.5%201.7%203%203%20.5-1.3%201.4-3%203-3%202.5%200%203%203%20.8%204.5H21v4H13V8h-2v3H3zM4%2012h7v9H4zM13%2012h7v9h-7z%27/%3E%3C/svg%3E") center/54% no-repeat}
+.l-stickers i:nth-child(2){background:#fff url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%2024%2024%27%20fill%3D%27%232f2a3a%27%3E%3Cpath%20d%3D%27M3%203h7l-.5%206a3%203%200%200%201-2%202.6V19h2.500v2h-7v-2H5.500v-7.4a3%203%200%200%201-2-2.6zM14%203h7l-.5%206a3%203%200%200%201-2%202.600V19H21v2h-7v-2h2.500v-7.4a3%203%200%200%201-2-2.6z%27/%3E%3C/svg%3E") center/54% no-repeat}
+.l-stickers i:nth-child(3){background:#fff url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%2024%2024%27%20fill%3D%27%232f2a3a%27%3E%3Cpath%20d%3D%27M2%205h2v8h7V8h7a4%204%200%200%201%204%204v8h-2v-3H4v3H2zM7.500%207.500a2.500%202.500%200%201%201%200%205%202.500%202.500%200%200%201%200-5z%27/%3E%3C/svg%3E") center/54% no-repeat}
+.l-stickers i:nth-child(4){background:#fff url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%2024%2024%27%20fill%3D%27%232f2a3a%27%3E%3Cellipse%20cx%3D%2712%27%20cy%3D%276%27%20rx%3D%273%27%20ry%3D%274.500%27%20transform%3D%27rotate%280%2012%2011%29%27/%3E%3Cellipse%20cx%3D%2712%27%20cy%3D%276%27%20rx%3D%273%27%20ry%3D%274.500%27%20transform%3D%27rotate%2872%2012%2011%29%27/%3E%3Cellipse%20cx%3D%2712%27%20cy%3D%276%27%20rx%3D%273%27%20ry%3D%274.500%27%20transform%3D%27rotate%28144%2012%2011%29%27/%3E%3Cellipse%20cx%3D%2712%27%20cy%3D%276%27%20rx%3D%273%27%20ry%3D%274.500%27%20transform%3D%27rotate%28216%2012%2011%29%27/%3E%3Cellipse%20cx%3D%2712%27%20cy%3D%276%27%20rx%3D%273%27%20ry%3D%274.500%27%20transform%3D%27rotate%28288%2012%2011%29%27/%3E%3Ccircle%20cx%3D%2712%27%20cy%3D%2711%27%20r%3D%272.500%27%20fill%3D%27%23fff%27/%3E%3Cpath%20d%3D%27M11%2016h2v7h-2z%27/%3E%3C/svg%3E") center/54% no-repeat}
+.l-stickers i:nth-child(5){background:#fff url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%2024%2024%27%20fill%3D%27%232f2a3a%27%3E%3Cpath%20d%3D%27M3%208h14v2h1.500a3.500%203.500%200%200%201%200%207H16a7%207%200%200%201-12%200C3%2015.500%203%2014%203%2012zm14%204v3h1.500a1.500%201.500%200%200%200%200-3zM2%2020h16v2H2zM7%202h2v4H7zM11%202h2v4h-2z%27/%3E%3C/svg%3E") center/54% no-repeat}
+.l-stickers i:nth-child(6){background:#fff url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%2024%2024%27%20fill%3D%27%232f2a3a%27%3E%3Cg%20fill%3D%27none%27%20stroke%3D%27%232f2a3a%27%20stroke-width%3D%272%27%3E%3Ccircle%20cx%3D%278.5%27%20cy%3D%2715%27%20r%3D%276%27/%3E%3Ccircle%20cx%3D%2715.5%27%20cy%3D%2715%27%20r%3D%276%27/%3E%3C/g%3E%3Cpath%20d%3D%27M6.500%204.5%208%202.500h3L12.500%204.500%209.500%208z%27/%3E%3C/svg%3E") center/54% no-repeat}
+i.si-bag{background:#fff url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%2024%2024%27%20fill%3D%27%232f2a3a%27%3E%3Cpath%20d%3D%27M8%207V6a4%204%200%200%201%208%200v1h4l-1%2015H5L4%207zm2%200h4V6a2%202%200%200%200-4%200z%27/%3E%3C/svg%3E") center/52% no-repeat!important;min-width:56px;min-height:56px;border-radius:16px;display:inline-block}
+i.si-mail{background:#fff url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%2024%2024%27%20fill%3D%27%232f2a3a%27%3E%3Cpath%20d%3D%27M2%205h20L12%2013zM2%207.500l10%208%2010-8V19H2z%27/%3E%3C/svg%3E") center/52% no-repeat!important;min-width:56px;min-height:56px;border-radius:16px;display:inline-block}
+i.si-heart{background:#fff url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%2024%2024%27%20fill%3D%27%232f2a3a%27%3E%3Cpath%20d%3D%27M12%2021S3%2015%203%208.500A4.500%204.500%200%200%201%2012%206a4.500%204.500%200%200%201%209%202.500C21%2015%2012%2021%2012%2021z%27/%3E%3C/svg%3E") center/52% no-repeat!important;min-width:56px;min-height:56px;border-radius:16px;display:inline-block}
 """
 LANDING_PAGE = LANDING_PAGE.replace("__LSHOPS__", "".join(
     f'<a class="l-shop" href="https://{host}" target="_blank" rel="noopener"><span class="l-logo" aria-hidden="true">{name[0]}'
@@ -4179,8 +4221,8 @@ DASH_FUN = r"""
 .brandlink i{font-style:normal;color:var(--brass);font-size:.8rem}
 header{position:relative;text-align:center;margin:22px 0 20px;padding:48px 100px;border-radius:40px;background:radial-gradient(circle at 10% 20%,#ffe1d3,transparent 45%),radial-gradient(circle at 90% 15%,#e8defa,transparent 45%),radial-gradient(circle at 70% 100%,#fff0bd,transparent 50%),radial-gradient(circle at 20% 100%,#d9eddf,transparent 50%),#fff}
 header::before,header::after{position:absolute;top:44px;display:grid;place-items:center;width:66px;height:66px;border-radius:22px;background:#fff;box-shadow:var(--shadow-lg);font-size:2rem;rotate:-9deg;animation:bob 5s ease-in-out infinite}
-header::before{content:"🎁";left:28px}
-header::after{content:"💍";right:28px;rotate:9deg;animation-delay:-2s}
+header::before{content:"";left:28px}
+header::after{content:"";right:28px;rotate:9deg;animation-delay:-2s}
 @keyframes bob{50%{translate:0 -10px}}
 #title,#message{text-align:center;margin:0 auto}
 #title{font-weight:600;letter-spacing:-.03em}
@@ -4193,7 +4235,7 @@ header::after{content:"💍";right:28px;rotate:9deg;animation-delay:-2s}
 .stats span:nth-child(3){background:#dcefe1}
 .addbox{background:#fff;border:0;border-radius:40px;box-shadow:var(--shadow-lg);padding:30px 24px 24px;text-align:center}
 .addbox h2{font-size:clamp(2rem,4vw,2.6rem);letter-spacing:-.025em;font-weight:600}
-.addbox h2::after{content:" 🎁"}
+
 .lede{margin-bottom:20px}
 .way{border-radius:32px;background:#ffe4d8;box-shadow:none;padding:26px 22px;text-align:left}
 .way+.way{background:#eae2fb;margin-top:14px}
@@ -4219,7 +4261,7 @@ header::after{content:"💍";right:28px;rotate:9deg;animation-delay:-2s}
 .order{border-radius:26px}
 .vcard{background:#ffd86b;color:#2b2410;border:0;border-radius:40px;padding:32px 24px;box-shadow:var(--shadow-lg);text-align:center}
 .vcard h3{font-size:clamp(1.8rem,3.5vw,2.4rem);margin:0 0 6px}
-.vcard h3::after{content:" 🎉"}
+
 .vcard p,.vcard small{color:#2b2410}
 .vrows>div{background:#fff;border-radius:24px;padding:18px}
 .vrows b{font-size:2rem}
@@ -4231,6 +4273,9 @@ dialog:not(#tour){border-radius:28px}
   .shop{flex-direction:row;justify-content:flex-start;text-align:left;padding:12px}
   .howmany{border:0;justify-content:center}
 }
+header::before{background:#fff url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%2024%2024%27%20fill%3D%27%232f2a3a%27%3E%3Cpath%20d%3D%27M3%207h5.2C6%205.5%206.5%202.5%209%202.5c1.6%200%202.5%201.7%203%203%20.5-1.3%201.4-3%203-3%202.5%200%203%203%20.8%204.5H21v4H13V8h-2v3H3zM4%2012h7v9H4zM13%2012h7v9h-7z%27/%3E%3C/svg%3E") center/56% no-repeat}
+header::after{background:#fff url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%2024%2024%27%20fill%3D%27%232f2a3a%27%3E%3Cg%20fill%3D%27none%27%20stroke%3D%27%232f2a3a%27%20stroke-width%3D%272%27%3E%3Ccircle%20cx%3D%278.5%27%20cy%3D%2715%27%20r%3D%276%27/%3E%3Ccircle%20cx%3D%2715.5%27%20cy%3D%2715%27%20r%3D%276%27/%3E%3C/g%3E%3Cpath%20d%3D%27M6.500%204.5%208%202.500h3L12.500%204.500%209.500%208z%27/%3E%3C/svg%3E") center/60% no-repeat}
+.empty::before{content:""!important;height:56px;background:url("data:image/svg+xml,%3Csvg%20xmlns%3D%27http%3A//www.w3.org/2000/svg%27%20viewBox%3D%270%200%2024%2024%27%20fill%3D%27%232f2a3a%27%3E%3Cpath%20d%3D%27M8%207V6a4%204%200%200%201%208%200v1h4l-1%2015H5L4%207zm2%200h4V6a2%202%200%200%200-4%200z%27/%3E%3C/svg%3E") center/contain no-repeat;opacity:.6}
 """
 ADMIN_PAGE = ADMIN_PAGE.replace("</style></head>", DASH_FUN + "</style></head>", 1)
 # the guest cart reuses the quantity buttons
