@@ -64,7 +64,8 @@ EVERMORE_ADDRESS = os.environ.get("WR_DELIVERY_ADDRESS", "")
 EVERMORE_PHONE = os.environ.get("WR_DELIVERY_PHONE", "")
 VOUCHER_PARTNERS = (("Superbalist", "superbalist.com"), ("Incredible Connection", "incredible.co.za"),
                     ("Dial a Bed", "dialabed.co.za"),
-                    ("Hirsch's", "hirschs.co.za"), ("Leroy Merlin", "leroymerlin.co.za"), ("Kloppers", "kloppers.co.za"))
+                    ("Hirsch's", "hirschs.co.za"), ("Leroy Merlin", "leroymerlin.co.za"), ("Kloppers", "kloppers.co.za"),
+                    ("Poetry", "poetrystores.co.za"), ("Nespresso", "nespresso.com"), ("NetFlorist", "netflorist.co.za"))
 DIRECT_SHOPS = tuple(host for _, host in VOUCHER_PARTNERS)  # guests pay on this site; every other shop: they buy at the shop
 PRICE_HOURS = 24  # re-check each unbought gift's price this often
 PRICE_JUMP = 0.4  # a bigger change than this is flagged for the couple, not applied
@@ -2489,7 +2490,7 @@ __FAV__
 <div id="b-addr"></div><button class="ghost big" type="button" id="b-all">Copy the whole address</button>
 <button class="primary big" type="button" id="b-next">Next</button></section>
 <section data-s="2"><h3>Now buy the gift at the shop</h3>
-<ol class="todo"><li>Press the shop's button below. The shop opens in a new page.</li><li>Put the gift in your basket.</li><li>When asked for a delivery address, use the one from step 1.</li><li>Pay the shop.</li></ol>
+<ol class="todo"><li>Press the big button below. The shop opens in a new page.</li><li>Put the gift in your basket.</li><li>When asked for a delivery address, use the one from step 1.</li><li>Pay the shop.</li></ol>
 <div class="next3"><strong>Paying is not the last step</strong>
 <p><b>Step 3:</b> come back to this page and press <b>“Yes, I bought it”</b>. This stops someone else buying the same gift.</p></div>
 <a class="primary big" id="b-shop" target="_blank" rel="noopener"></a>
@@ -3428,7 +3429,7 @@ __FAV__
 <div class="l-voucher">
 <div>
 <h2 id="v-title"><b>5%</b> back in vouchers</h2>
-<small>5% of gifts guests buy through __BRAND__, on up to R15 000 per shop.</small>
+<small>5% of gifts guests buy for you at these stores, on up to R15 000 per shop.</small>
 </div>
 <div class="l-shops">__LSHOPS__</div>
 </div></section>
@@ -3924,7 +3925,7 @@ window.mkDelivery=function(box,value){
 """
 VOUCHER_HTML = """<dialog id="voucher" aria-labelledby="v-h"><div class="bx">
 <p class="vbig">5% back</p><h2 id="v-h">Earn shop vouchers</h2>
-<p>Add gifts from Superbalist, Incredible Connection, Dial a Bed, Hirsch’s, Leroy Merlin or Kloppers. Each shop gives you a voucher worth 5% of the gifts guests buy from it through __BRAND__, on up to R15 000 of gifts per shop (up to R750 each).</p>
+<p>Add gifts from Superbalist, Incredible Connection, Dial a Bed, Hirsch’s, Leroy Merlin, Kloppers, Poetry, Nespresso or NetFlorist. Each shop gives you a voucher worth 5% of the gifts guests buy from it through __BRAND__, on up to R15 000 of gifts per shop (up to R750 each).</p>
 <button class="primary" type="button" onclick="this.closest('dialog').close()">Start my registry</button>
 </div></dialog>"""
 AUTH_FLOW_JS = r"""
