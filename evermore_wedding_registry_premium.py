@@ -3418,7 +3418,7 @@ __FAV__
 <div class="l-stickers" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
 <div class="wrap">
 <h1>Say &ldquo;I do&rdquo; to gifts you&rsquo;ll <span>love</span></h1>
-<p>Any shop. One link. No double toasters.</p>
+<p>Any shop. One link. No double gifts.</p>
 <div class="l-cta">
 <a class="btn" id="hero-create" href="/signup">Create your registry</a>
 <a class="btn alt" href="#find">Find a registry</a>
@@ -3429,7 +3429,7 @@ __FAV__
 <div class="l-voucher">
 <div>
 <h2 id="v-title"><b>5%</b> back in vouchers</h2>
-<small>5% of gifts guests buy for you at these stores, on up to R15 000 per shop.</small>
+<small>5% of gifts guests buy through these shops, on up to R15 000 per shop.</small>
 </div>
 <div class="l-shops">__LSHOPS__</div>
 </div></section>
@@ -4293,6 +4293,154 @@ GUEST_PAGE = GUEST_PAGE.replace("</style></head>", ".qstep{display:flex;align-it
 # ---------------------------------------------------------------------------
 # Browser extension (Chrome / Edge / Brave). The app serves it as /extension.zip
 # ---------------------------------------------------------------------------
+
+# Phone-only styles. Everything sits inside max-width queries, so laptop and desktop views are untouched.
+MOBILE_CSS = r"""
+@media (max-width:640px){
+html body{overflow-x:hidden}
+html header.nav .wrap{padding-left:12px;padding-right:12px;gap:8px;flex-wrap:nowrap}
+html header.nav nav{gap:6px;flex-wrap:nowrap}
+html header.nav nav a{white-space:nowrap;font-size:.85rem;padding:9px 10px}
+html header.nav .brandlink,html header.nav a:first-child{font-size:.95rem}
+html .shops{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+html .shops .shop{flex-direction:column;justify-content:flex-start;text-align:center;gap:6px;padding:10px 4px}
+html .shops .shop-text b{font-size:.76rem;overflow-wrap:anywhere}
+html .shops .shop-text small{display:none}
+html input#title{font-size:1.35rem}
+html .chips{flex-wrap:nowrap;width:100%}
+html .chips button{flex:1;white-space:nowrap;min-height:44px}
+html .field,html select,html textarea{font-size:16px}
+html #buy{width:100%;max-width:100%;max-height:92dvh;margin:auto 0 0;border-radius:20px 20px 0 0}
+html #buy .bx{padding:20px 16px calc(24px + env(safe-area-inset-bottom,0px))}
+html #buy .aline button{min-width:76px;min-height:48px;font-size:1rem}
+html #buy .close{width:48px;height:48px}
+}
+@media (max-width:360px){
+html header.nav nav a{font-size:.75rem;padding:8px 6px}
+html .shops{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+"""
+for _name in ("LANDING_PAGE", "ADMIN_PAGE", "GUEST_PAGE", "AUTH_PAGE"):
+    globals()[_name] = globals()[_name].replace("</style></head>", MOBILE_CSS + "</style></head>", 1)
+
+# Extra layout polish for touchscreen phones only (portrait and landscape). A computer never
+# matches these queries, even with a narrow browser window.
+PHONE_CSS = r"""
+@media (max-width:640px) and (pointer:coarse), (max-width:950px) and (max-height:500px) and (pointer:coarse){
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+html input:not([type=checkbox]):not([type=radio]):not(#title),html select,html textarea{font-size:16px}
+html button,html select,html .btn{touch-action:manipulation}
+
+/* Pop-ups slide up from the bottom of the screen */
+html dialog:not(#tour):not(#dlg){width:100%;max-width:100%!important;margin:auto 0 0;max-height:90vh;max-height:90dvh;border-radius:22px 22px 0 0;overflow:auto;overscroll-behavior:contain}
+html dialog:not(#tour) .bx,html dialog:not(#tour) .dlg{padding-bottom:calc(24px + env(safe-area-inset-bottom,0px))}
+html #dlg{width:100%;max-width:100%;height:100vh;height:100dvh;max-height:100dvh;margin:0;border-radius:0}
+html #dlg .dlg{padding:20px 18px calc(28px + env(safe-area-inset-bottom,0px))}
+html #dlg .close{top:8px;right:10px;width:40px;height:40px}
+html .steps2{margin-right:48px}
+html .steps2 li.done{padding:0;text-align:left}
+html #dlg .act button,html #tocheckout{min-height:50px}
+html .line .rm{width:42px;height:42px;flex:none}
+html .line .t b{white-space:normal}
+
+/* Guest registry */
+html .hero .when{margin-bottom:10px}
+html main.wrap .hero{padding:28px 0 18px}
+html main.wrap .hero h1{font-size:2.25rem}
+html .toolbar{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;margin:0 -14px 8px;padding:10px 14px;top:calc(60px + env(safe-area-inset-top,0px))}
+html .toolbar[hidden]{display:none}
+html .toolbar .tl,html .toolbar .tr{display:contents}
+html .toolbar .chips{grid-column:1/-1}
+html .toolbar .search{min-width:0;max-width:none;width:100%}
+html .toolbar .search input{height:44px}
+html .toolbar .search input{padding-left:34px;padding-right:6px}
+html #sort{width:106px;height:44px;padding:0 6px}
+html .views button{width:36px;height:36px}
+html .cartbtn{min-height:44px}
+html .qa{width:44px;height:44px}
+html .gift .buynow{min-height:44px;margin-top:auto}
+html .gb .vnote{margin-bottom:8px}
+html .grid.list .gift{display:grid;grid-template-columns:104px minmax(0,1fr);align-items:stretch}
+html .grid.list .media{width:auto;aspect-ratio:auto;min-height:104px}
+html .grid.list .pic{position:absolute;inset:0}
+html .grid.list .gb{flex-direction:column;flex-wrap:nowrap;align-items:stretch;gap:4px;padding:12px}
+html .grid.list .name{flex:none}
+
+/* Couple's dashboard */
+html .top .share .ghost{flex:1;display:inline-flex;align-items:center;justify-content:center;min-height:42px;border:1px solid var(--line)}
+html .top .acct .ghost{min-height:42px}
+html header{margin:14px 0;padding:22px 14px;border-radius:24px}
+html .meta-row{gap:6px 18px}
+html .meta-row label,html .meta-row .ghost{min-height:40px}
+html .meta-row .datef{width:100%;justify-content:center}
+html .tabrow .tabs{display:flex;width:100%}
+html .tab{flex:1;min-height:42px}
+html .stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%}
+html .stats span{display:flex;flex-direction:column;align-items:center;padding:8px 4px;border-radius:14px;font-size:.76rem;text-align:center}
+html .addbox h2{font-size:1.7rem}
+html .way h3{font-size:1.25rem}
+html #add{flex-direction:column;align-items:stretch}
+html #add .field{width:100%;min-height:48px;flex:none;text-align:center}
+html .howmany{width:100%}
+html #add .primary,html #ext-open{width:100%;min-height:48px}
+html .addmore button{min-height:40px}
+html .tools{gap:8px}
+html .tools .chips{display:grid;grid-template-columns:1fr 1fr}
+html .tools .search{max-width:none;width:100%;flex:none}
+html .tools .search input{height:44px}
+html #panel-items .grid{grid-template-columns:minmax(0,1fr);gap:12px}
+html #panel-items .card{display:grid;grid-template-columns:96px minmax(0,1fr);align-items:start;border-radius:18px}
+html #panel-items .card .pic{aspect-ratio:1/1;margin:12px 0 0 10px;border-radius:12px;font-size:.75rem}
+html #panel-items .card .body{padding:12px}
+html .qstep button{width:40px;height:40px}
+html .card .actions{gap:6px;margin-left:0;padding-top:6px}
+html .card .actions button{min-height:40px;padding:6px 10px;background:var(--wash)}
+html .card .actions button:last-child{background:transparent}
+html #csv{min-height:44px;line-height:28px}
+html .order{padding:16px;border-radius:18px;overflow-wrap:anywhere}
+html main .vcard{padding:20px 12px}
+html .vcard .vrows{gap:8px}
+html .vcard .vrows>div{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:0 10px;padding:12px 14px;border-radius:16px;text-align:left}
+html .vcard .vrows b{font-size:1.25rem}
+html .vcard .vrows .bar,html .vcard .vrows small{grid-column:1/-1}
+html .bulk-row{min-height:44px}
+html #dlv .bx>button{min-height:48px;margin-top:6px}
+
+/* Home page */
+html header.nav .wrap{height:60px}
+html .nav nav a{display:inline-flex;align-items:center;min-height:42px}
+html .l-hero{padding:36px 0 64px}
+html .l-hero h1{font-size:2.65rem}
+html .l-cta{flex-direction:column;max-width:320px;margin:0 auto}
+html .l-how{padding-top:52px;padding-bottom:48px}
+html .l-how ol{gap:10px}
+html .l-how ol li{display:grid;grid-template-columns:56px minmax(0,1fr);gap:0 14px;align-items:center;text-align:left;padding:16px;border-radius:22px}
+html .l-how ol li i{grid-row:span 2;width:56px;height:56px}
+html .l-how h3{margin:0;font-size:1.3rem}
+html .l-find{padding:44px 0}
+html .l-band{margin-top:44px;margin-bottom:44px;padding:36px 20px}
+html footer.site .wrap{flex-direction:column;text-align:center}
+html footer.site a{display:inline-block;margin:0 8px;padding:10px 0}
+
+/* Log in and create account */
+html .auth-main{align-items:flex-start;padding:20px 18px calc(32px + env(safe-area-inset-bottom,0px))}
+html .auth-card .seg.choose{grid-template-columns:1fr 1fr!important;gap:8px;margin-bottom:22px}
+html .auth-card .seg.choose button{padding:12px 10px!important}
+html .auth-card .seg.choose small{font-size:.74rem;line-height:1.3}
+html .auth-card h1{font-size:2.1rem}
+html .auth-card .field{min-height:48px}
+html .dform input[type=radio]{width:22px;height:22px;flex:none}
+@media (max-width:360px){
+html header.nav .wrap{padding:0 10px;gap:6px}
+html header.nav .brand{font-size:.92rem;gap:6px}
+html header.nav .brand i{width:7px;height:7px}
+html header.nav nav{gap:2px}
+html header.nav nav a.lnk,html header.nav nav a.btn{font-size:.74rem;padding:8px 7px}
+}
+}
+"""
+for _name in ("LANDING_PAGE", "ADMIN_PAGE", "GUEST_PAGE", "AUTH_PAGE", "NOTFOUND_PAGE"):
+    globals()[_name] = globals()[_name].replace("</style></head>", PHONE_CSS + "</style></head>", 1)
 
 EXT_MANIFEST = """{
   "manifest_version": 3,
